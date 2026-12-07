@@ -11,12 +11,13 @@ export default defineConfig({
   expect: { timeout: 8_000 },
   fullyParallel: false,
   workers,
-  reporter: [['list']],
+  reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: 'http://localhost:5173',
     viewport: { width: 1440, height: 960 },
     deviceScaleFactor: 2,
     trace: 'retain-on-failure',
+    channel: 'chrome',
   },
   // The whole app is booted with CUBBY_MODEL=fixture so no real API key is
   // needed. Start fresh every run so state from a previous dev session can't
