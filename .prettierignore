@@ -1,0 +1,8 @@
+node_modules
+dist
+coverage
+.cubby
+test-results
+playwright-report
+e2e/__artifacts__
+package-lock.json

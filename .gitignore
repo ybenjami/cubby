@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.DS_Store
+*.log
+.cubby/
+coverage/
+e2e/__artifacts__/
+test-results/
+playwright-report/

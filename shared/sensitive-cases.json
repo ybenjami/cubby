@@ -1,0 +1,78 @@
+{
+  "names": {
+    "sensitive": [
+      { "name": ".env", "why": "exact .env" },
+      { "name": ".env.production", "why": ".env.* variant" },
+      { "name": ".env.local", "why": ".env.* variant" },
+      { "name": ".ENV", "why": "case-insensitive .env" },
+      { "name": "my-key.pem", "why": "*.pem extension" },
+      { "name": "cert.PEM", "why": "case-insensitive *.pem" },
+      { "name": "deploy.key", "why": "*.key extension" },
+      { "name": "id_rsa", "why": "exact id_rsa" },
+      { "name": "credentials.json", "why": "credentials* prefix" },
+      { "name": "credentials.yaml", "why": "credentials* prefix" },
+      { "name": "mytoken.json", "why": "*token* substring" },
+      { "name": "access_token.txt", "why": "*token* substring" },
+      { "name": "SECRET_MANIFEST.yml", "why": "*secret* substring, case-insensitive" }
+    ],
+    "innocent": [
+      { "name": "notes.txt", "why": "ordinary text file" },
+      { "name": "invoice.pdf", "why": "ordinary document" },
+      { "name": ".DS_Store", "why": "dotfile but not .env" },
+      { "name": "README.md", "why": "ordinary readme" },
+      { "name": "image.jpg", "why": "ordinary image" },
+      { "name": "receipt-2024.pdf", "why": "ordinary receipt" }
+    ]
+  },
+  "contents": {
+    "secret": [
+      {
+        "sample": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoI",
+        "why": "PEM private key"
+      },
+      {
+        "sample": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo",
+        "why": "PEM RSA private key"
+      },
+      {
+        "sample": "const key = \"sk-proj-abcdefghijklmnopqrstuvwxyzABCD1234\";",
+        "why": "OpenAI-style key"
+      },
+      {
+        "sample": "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234",
+        "why": "Anthropic key"
+      },
+      {
+        "sample": "aws_access_key_id=AKIAIOSFODNN7EXAMPLE\naws_secret_access_key=...",
+        "why": "AWS access key id"
+      },
+      {
+        "sample": "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyzABCDEF0123456",
+        "why": "GitHub personal access token"
+      },
+      {
+        "sample": "slack_token=xoxb-1234567890-abcdefghijklmnopqrst-ABCDE",
+        "why": "Slack bot token"
+      }
+    ],
+    "innocent": [
+      { "sample": "Shopping list\n- milk\n- eggs\n- bread\n", "why": "plain prose" },
+      {
+        "sample": "# README\n\nRun `npm install` and then `npm run dev`.\n",
+        "why": "ordinary markdown"
+      },
+      {
+        "sample": "const sum = (a, b) => a + b;\nconsole.log(sum(2, 3));\n",
+        "why": "ordinary JavaScript"
+      },
+      {
+        "sample": "Dear Sarah,\n\nThanks for the invoice. See you Tuesday.\n",
+        "why": "ordinary letter"
+      },
+      {
+        "sample": "sketchpad, tokenizer, secretariat — these contain substrings but no keys.\n",
+        "why": "words that look like but are not secrets"
+      }
+    ]
+  }
+}

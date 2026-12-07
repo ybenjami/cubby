@@ -1,0 +1,44 @@
+/*
+  Design tokens for Cubby. Lifted from SPEC §Visual language and
+  docs/mockups/final.html — variable names match the mockup exactly.
+
+  Shape scale (stated rule, never violated):
+    --r-chip : 999px  — chips, buttons, choice pills
+    --r-s    : 10px   — inputs, sample tags, glyph tiles, mark
+    --r-m    : 16px   — cards, sensitive sub-cards
+    --r-l    : 22px   — hero, sensitive wrapper (continuous)
+
+  One accent (locked): --accent, system blue, for primary CTA + focus only.
+  Grey family: cool graphite only.
+  Sensitive red is semantic — appears only in the sensitive block.
+  Depth = top-inset highlight + hairline border. No drop shadows.
+*/
+:root {
+  --bg: #0a0b0d; /* OLED-ready */
+  --surface: #121418; /* raised card */
+  --surface-2: #181b20; /* inner chip  */
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --highlight: rgba(255, 255, 255, 0.05); /* top edge glint */
+
+  --text: #f2f3f5;
+  --muted: #9196a0;
+  --faint: #5a5e66;
+
+  --accent: #0a84ff; /* system blue */
+  --accent-soft: rgba(10, 132, 255, 0.14);
+  --accent-glow: rgba(10, 132, 255, 0.35);
+  --on-accent: #ffffff;
+
+  --sensitive: #ff453a; /* system red */
+  --sensitive-weak: rgba(255, 69, 58, 0.1);
+  --sensitive-edge: rgba(255, 69, 58, 0.35);
+
+  --r-chip: 999px;
+  --r-s: 10px;
+  --r-m: 16px;
+  --r-l: 22px;
+
+  --sans: -apple-system, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+}

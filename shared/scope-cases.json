@@ -1,0 +1,74 @@
+{
+  "reject": [
+    {
+      "name": "empty string",
+      "path": ""
+    },
+    {
+      "name": "null byte",
+      "path": "a\u0000b"
+    },
+    {
+      "name": "backslash",
+      "path": "foo\\bar"
+    },
+    {
+      "name": "drive letter lowercase",
+      "path": "c:/foo"
+    },
+    {
+      "name": "drive letter uppercase",
+      "path": "D:/foo"
+    },
+    {
+      "name": "absolute unix path",
+      "path": "/etc/passwd"
+    },
+    {
+      "name": "parent escape only",
+      "path": ".."
+    },
+    {
+      "name": "parent escape with child",
+      "path": "../secret"
+    },
+    {
+      "name": "nested parent escape",
+      "path": "a/../../etc"
+    },
+    {
+      "name": "leading slash as empty segment",
+      "path": "/foo"
+    },
+    {
+      "name": "trailing slash as empty segment",
+      "path": "foo/"
+    },
+    {
+      "name": "double slash",
+      "path": "a//b"
+    }
+  ],
+  "accept": [
+    {
+      "name": "root as dot",
+      "path": "."
+    },
+    {
+      "name": "simple file",
+      "path": "foo.txt"
+    },
+    {
+      "name": "subdirectory file",
+      "path": "a/b/c.txt"
+    },
+    {
+      "name": "spaces in name",
+      "path": "my file.pdf"
+    },
+    {
+      "name": "same-segment dot",
+      "path": "a/./b"
+    }
+  ]
+}
