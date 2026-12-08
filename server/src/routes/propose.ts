@@ -1,12 +1,20 @@
 import type { Request, Response, Router } from 'express';
 import { Router as makeRouter } from 'express';
-import { propose } from '../agent/propose.js';
+import { propose, type ProposeOutcome } from '../agent/propose.js';
 import { getProductionModel } from '../agent/model.js';
 import { planStore } from '../plans/store.js';
+
+function statusFor(outcome: Exclude<ProposeOutcome, { ok: true }>): number {
+  if (outcome.reason === 'recovery-needed') return 409;
+  if (outcome.reason === 'model-failed') return 502;
+  return 400;
+}
 
 export function proposeRouter(): Router {
   const router = makeRouter();
   router.post('/propose', async (req: Request, res: Response) => {
+    // A new proposal always discards the previous one, even if it fails.
+    planStore.clear();
     const folder: unknown = (req.body ?? {}).folder;
     if (typeof folder !== 'string') {
       res.status(400).json({ ok: false, reason: 'not-a-directory' });
@@ -25,7 +33,7 @@ export function proposeRouter(): Router {
       return;
     }
 
-    let outcome;
+    let outcome: ProposeOutcome;
     try {
       outcome = await propose({ folder, model });
     } catch (error) {
@@ -39,9 +47,7 @@ export function proposeRouter(): Router {
     }
 
     if (!outcome.ok) {
-      const body: Record<string, unknown> = { ok: false, reason: outcome.reason };
-      if (outcome.fileCount !== undefined) body.fileCount = outcome.fileCount;
-      res.status(400).json(body);
+      res.status(statusFor(outcome)).json(outcome);
       return;
     }
 

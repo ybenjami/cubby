@@ -1,310 +1,361 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { prepareRoot, type ScopeRoot } from '../src/fs/scope.js';
+import { nodeMoveOps, type MoveOps } from '../src/fs/tools.js';
+import { propose } from '../src/agent/propose.js';
 import {
-  buildFinalCategories,
-  executeRun,
-  validateExecuteRequest,
-  type ExecuteEvent,
-} from '../src/agent/execute.js';
-import type { StoredPlan } from '../src/plans/store.js';
+  buildExecutionPlan,
+  type ExecuteRequest,
+  type ExecutionPlan,
+} from '../src/agent/executionPlan.js';
+import { executeRun, type ExecuteDeps, type ExecuteEvent } from '../src/agent/execute.js';
+import { findAmbiguousRuns, type JournalRecord } from '../src/agent/journal.js';
+import { cannedModel, makeTempDir, oneCategoryModel, snapshotTree, touch } from './support.js';
 
 let tmp: string;
+let root: ScopeRoot;
 
 beforeEach(async () => {
-  tmp = await mkdtemp(join(tmpdir(), 'cubby-execute-'));
+  tmp = await makeTempDir('cubby-execute-');
+  root = await prepareRoot(tmp);
 });
 
 afterEach(async () => {
   await rm(tmp, { recursive: true, force: true });
 });
 
-async function seed(files: string[]): Promise<void> {
-  for (const file of files) await writeFile(join(tmp, file), file, 'utf8');
+async function approve(
+  request: ExecuteRequest = {},
+  model = oneCategoryModel(),
+): Promise<ExecutionPlan> {
+  const outcome = await propose({ folder: tmp, model });
+  if (!outcome.ok) throw new Error(`propose failed: ${outcome.reason}`);
+  const built = await buildExecutionPlan(outcome.stored, request, root);
+  if (!built.ok) throw new Error(`plan failed: ${built.reason}`);
+  return built.plan;
 }
 
-function plan(stored: Partial<StoredPlan> = {}): StoredPlan {
-  return {
-    folder: tmp,
-    categories: [],
-    sensitiveFiles: [],
-    ...stored,
-  };
+async function run(
+  plan: ExecutionPlan,
+  options: { deps?: ExecuteDeps; signal?: AbortSignal; onEvent?: (e: ExecuteEvent) => void } = {},
+) {
+  const events: ExecuteEvent[] = [];
+  const result = await executeRun({
+    plan,
+    root,
+    signal: options.signal ?? new AbortController().signal,
+    emit: (event) => {
+      events.push(event);
+      options.onEvent?.(event);
+    },
+    deps: options.deps,
+  });
+  return { result, events };
 }
 
-describe('validateExecuteRequest', () => {
-  it('accepts a request with no edits', () => {
-    const result = validateExecuteRequest(plan(), {});
-    expect(result).toEqual({ ok: true });
-  });
+async function journalRecords(relative: string | undefined): Promise<JournalRecord[]> {
+  if (relative === undefined) throw new Error('no journal');
+  const text = await readFile(join(tmp, relative), 'utf8');
+  return text
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as JournalRecord);
+}
 
-  it('rejects a rename of an unknown category', () => {
-    const result = validateExecuteRequest(
-      plan({ categories: [{ name: 'Receipts', files: ['a.pdf'] }] }),
-      { renames: { 'Does Not Exist': 'Bills' } },
-    );
-    expect(result).toEqual({ ok: false, reason: 'unknown-category', name: 'Does Not Exist' });
-  });
+function finishedEvents(events: ExecuteEvent[]) {
+  return events.flatMap((e) => (e.type === 'tool_finished' ? [e.data] : []));
+}
 
-  it('rejects a decision for an unknown sensitive file', () => {
-    const result = validateExecuteRequest(plan(), {
-      sensitiveDecisions: { 'ghost.env': { action: 'leave' } },
-    });
-    expect(result).toEqual({ ok: false, reason: 'unknown-sensitive-file', name: 'ghost.env' });
-  });
-
-  it('rejects a sensitive decision whose target category is unknown', () => {
-    const result = validateExecuteRequest(
-      plan({
-        categories: [{ name: 'Receipts', files: [] }],
-        sensitiveFiles: [{ name: '.env', reason: 'name match' }],
-      }),
-      { sensitiveDecisions: { '.env': { action: 'move', category: 'Elsewhere' } } },
-    );
-    expect(result).toEqual({ ok: false, reason: 'unknown-target-category', name: 'Elsewhere' });
-  });
-
-  it('accepts CONFIDENTIAL as a sensitive move target even without an existing category', () => {
-    const result = validateExecuteRequest(
-      plan({ sensitiveFiles: [{ name: '.env', reason: 'name match' }] }),
-      { sensitiveDecisions: { '.env': { action: 'move', category: 'CONFIDENTIAL' } } },
-    );
-    expect(result).toEqual({ ok: true });
-  });
-
-  it('respects a rename when validating the sensitive target', () => {
-    const result = validateExecuteRequest(
-      plan({
-        categories: [{ name: 'Receipts', files: [] }],
-        sensitiveFiles: [{ name: '.env', reason: 'name match' }],
-      }),
-      {
-        renames: { Receipts: 'Bills' },
-        sensitiveDecisions: { '.env': { action: 'move', category: 'Bills' } },
-      },
-    );
-    expect(result).toEqual({ ok: true });
-  });
+const failingOnce = (target: string, code = 'EPERM'): MoveOps => ({
+  ...nodeMoveOps,
+  unlink: async (path) => {
+    if (path.endsWith(target)) throw Object.assign(new Error(`simulated ${code}`), { code });
+    await nodeMoveOps.unlink(path);
+  },
 });
 
-describe('buildFinalCategories', () => {
-  it('applies renames and merges collisions', () => {
-    const stored: StoredPlan = plan({
-      categories: [
-        { name: 'Receipts', files: ['a.pdf'] },
-        { name: 'Bills', files: ['b.pdf'] },
-      ],
-    });
-    const final = buildFinalCategories(stored, { renames: { Bills: 'Receipts' } });
-    expect([...final.entries()]).toEqual([['Receipts', ['a.pdf', 'b.pdf']]]);
-  });
+describe('executeRun — success', () => {
+  it('organizes a nested folder end to end and removes only the emptied folders', async () => {
+    await touch(tmp, 'top.txt');
+    await touch(tmp, 'sub/deep/report.pdf');
+    await touch(tmp, 'keep/.hidden-config', 'stays');
+    await touch(tmp, 'keep/visible.txt');
 
-  it('sorts files alphabetically within a category for determinism', () => {
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'X', files: ['c', 'a', 'b'] }],
-    });
-    const final = buildFinalCategories(stored, {});
-    expect(final.get('X')).toEqual(['a', 'b', 'c']);
-  });
+    const { result } = await run(await approve());
 
-  it('adds sensitive files per their move decision; leaves "leave" alone', () => {
-    const stored = plan({
-      categories: [{ name: 'Documents', files: ['note.md'] }],
-      sensitiveFiles: [
-        { name: '.env', reason: 'name match' },
-        { name: 'secret.txt', reason: 'content match' },
-      ],
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'completed',
+      moved: 3,
+      folders: 1,
+      foldersRemoved: 2,
+      memorySaved: true,
     });
-    const final = buildFinalCategories(stored, {
-      sensitiveDecisions: {
-        '.env': { action: 'leave' },
-        'secret.txt': { action: 'move', category: 'CONFIDENTIAL' },
-      },
-    });
-    expect([...final.entries()].sort()).toEqual([
-      ['CONFIDENTIAL', ['secret.txt']],
-      ['Documents', ['note.md']],
+    expect((await readdir(join(tmp, 'Files'))).sort()).toEqual([
+      'report.pdf',
+      'top.txt',
+      'visible.txt',
     ]);
+    expect((await readdir(tmp)).sort()).toEqual(['.cubby', 'Files', 'keep']);
+    expect(await readFile(join(tmp, 'keep', '.hidden-config'), 'utf8')).toBe('stays');
   });
-});
 
-describe('executeRun — happy path', () => {
-  it('creates subdirs in sorted order, moves files, writes memory', async () => {
-    await seed(['a.txt', 'b.pdf', 'c.pdf', 'd.png']);
-    const stored: StoredPlan = plan({
-      categories: [
-        { name: 'Receipts', files: ['b.pdf', 'c.pdf'] },
-        { name: 'Images', files: ['d.png'] },
-        { name: 'Notes', files: ['a.txt'] },
-      ],
-    });
-    const events: ExecuteEvent[] = [];
-    const result = await executeRun({
-      stored,
-      request: {},
-      signal: new AbortController().signal,
-      emit: (e) => events.push(e),
-    });
+  it('preserves duplicate filenames from different folders', async () => {
+    await touch(tmp, 'a/invoice.pdf', 'first');
+    await touch(tmp, 'b/invoice.pdf', 'second');
 
-    expect(result.ok).toBe(true);
-    expect(result.moved).toBe(4);
-    expect(result.folders).toBe(3);
+    const { result } = await run(await approve());
 
-    // Categories iterated in sorted order: Images, Notes, Receipts.
-    const createdOrder: string[] = [];
-    for (const event of events) {
-      if (event.type === 'tool_started' && event.data.tool === 'create_subdirectory') {
-        createdOrder.push(event.data.arguments.path as string);
-      }
-    }
-    expect(createdOrder).toEqual(['Images', 'Notes', 'Receipts']);
+    expect(result.moved).toBe(2);
+    expect(await readFile(join(tmp, 'Files', 'invoice.pdf'), 'utf8')).toBe('first');
+    expect(await readFile(join(tmp, 'Files', 'invoice (2).pdf'), 'utf8')).toBe('second');
+  });
 
-    // Files land in the right subdirs.
-    expect(await readdir(join(tmp, 'Receipts'))).toEqual(
-      expect.arrayContaining(['b.pdf', 'c.pdf']),
+  it('leaves sensitive files exactly where they are without explicit authorization', async () => {
+    await touch(tmp, 'note.txt');
+    await touch(tmp, 'deep/nested/.env', 'SECRET=1');
+    await touch(tmp, 'deep/credentials.json', '{}');
+
+    const { result } = await run(await approve());
+
+    expect(result.sensitiveHandled).toBe(0);
+    expect(await readFile(join(tmp, 'deep', 'nested', '.env'), 'utf8')).toBe('SECRET=1');
+    expect(await readFile(join(tmp, 'deep', 'credentials.json'), 'utf8')).toBe('{}');
+  });
+
+  it('moves a sensitive file only when the user approves it, and keeps it out of memory', async () => {
+    await touch(tmp, 'note.txt');
+    await touch(tmp, 'deep/.env', 'SECRET=1');
+    const outcome = await propose({ folder: tmp, model: oneCategoryModel() });
+    if (!outcome.ok) throw new Error('propose failed');
+    const envId = outcome.stored.sensitiveFiles[0]!.id;
+    const built = await buildExecutionPlan(
+      outcome.stored,
+      { sensitiveDecisions: { [envId]: { action: 'move', category: 'CONFIDENTIAL' } } },
+      root,
     );
-    expect(await readdir(join(tmp, 'Images'))).toEqual(['d.png']);
-    expect(await readdir(join(tmp, 'Notes'))).toEqual(['a.txt']);
+    if (!built.ok) throw new Error('plan failed');
 
-    // Memory file written with five-example cap.
-    const memoryText = await readFile(join(tmp, '.cubby', 'categories.json'), 'utf8');
-    const parsed: { name: string; examples: string[] }[] = JSON.parse(memoryText);
-    const receipts = parsed.find((c) => c.name === 'Receipts');
-    expect(receipts?.examples.sort()).toEqual(['b.pdf', 'c.pdf']);
-  });
+    const { result } = await run(built.plan);
 
-  it('tolerates an EEXIST on create_subdirectory and still moves files', async () => {
-    const { mkdir } = await import('node:fs/promises');
-    await seed(['a.txt']);
-    await mkdir(join(tmp, 'Receipts'));
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'Receipts', files: ['a.txt'] }],
-    });
-    const events: ExecuteEvent[] = [];
-    const result = await executeRun({
-      stored,
-      request: {},
-      signal: new AbortController().signal,
-      emit: (e) => events.push(e),
-    });
-    expect(result.ok).toBe(true);
-    // Find the create_subdirectory's finish event by matching its callId.
-    let createCallId: string | null = null;
-    for (const event of events) {
-      if (event.type === 'tool_started' && event.data.tool === 'create_subdirectory') {
-        createCallId = event.data.callId;
-        break;
-      }
-    }
-    expect(createCallId).not.toBeNull();
-    const createFinish = events.find(
-      (e): e is Extract<ExecuteEvent, { type: 'tool_finished' }> =>
-        e.type === 'tool_finished' && e.data.callId === createCallId,
-    );
-    expect(createFinish).toBeDefined();
-    expect(createFinish?.data.ok).toBe(true);
-  });
-
-  it('applies renames before moving', async () => {
-    await seed(['x.pdf']);
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'Receipts', files: ['x.pdf'] }],
-    });
-    const result = await executeRun({
-      stored,
-      request: { renames: { Receipts: 'Bills' } },
-      signal: new AbortController().signal,
-      emit: () => {},
-    });
-    expect(result.ok).toBe(true);
-    expect(await readdir(join(tmp, 'Bills'))).toEqual(['x.pdf']);
-  });
-
-  it('moves a sensitive file to CONFIDENTIAL when asked', async () => {
-    await seed(['.env', 'note.md']);
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'Notes', files: ['note.md'] }],
-      sensitiveFiles: [{ name: '.env', reason: 'name match' }],
-    });
-    const result = await executeRun({
-      stored,
-      request: {
-        sensitiveDecisions: { '.env': { action: 'move', category: 'CONFIDENTIAL' } },
-      },
-      signal: new AbortController().signal,
-      emit: () => {},
-    });
-    expect(result.ok).toBe(true);
     expect(result.sensitiveHandled).toBe(1);
     expect(await readdir(join(tmp, 'CONFIDENTIAL'))).toEqual(['.env']);
+    const memory = JSON.parse(await readFile(join(tmp, '.cubby', 'categories.json'), 'utf8'));
+    for (const category of memory) expect(category.examples).not.toContain('.env');
   });
 
-  it('leaves a sensitive file in place when the user says so, and memory excludes it', async () => {
-    await seed(['.env', 'note.md']);
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'Notes', files: ['note.md'] }],
-      sensitiveFiles: [{ name: '.env', reason: 'name match' }],
-    });
-    await executeRun({
-      stored,
-      request: { sensitiveDecisions: { '.env': { action: 'leave' } } },
-      signal: new AbortController().signal,
-      emit: () => {},
-    });
-    // .env stays at the root.
-    expect(await readdir(tmp)).toEqual(expect.arrayContaining(['.env', '.cubby', 'Notes']));
-    // Memory does not mention .env.
-    const memory: { name: string; examples: string[] }[] = JSON.parse(
-      await readFile(join(tmp, '.cubby', 'categories.json'), 'utf8'),
+  it('applies renames and writes memory with the final names', async () => {
+    await touch(tmp, 'x.pdf');
+    const { result } = await run(
+      await approve(
+        { renames: { Receipts: 'Bills' } },
+        cannedModel({ categories: [{ name: 'Receipts', files: ['f1'] }] }),
+      ),
     );
-    for (const cat of memory) expect(cat.examples).not.toContain('.env');
+    expect(result.ok).toBe(true);
+    expect(await readdir(join(tmp, 'Bills'))).toEqual(['x.pdf']);
+    const memory = JSON.parse(await readFile(join(tmp, '.cubby', 'categories.json'), 'utf8'));
+    expect(memory).toEqual([{ name: 'Bills', examples: ['x.pdf'] }]);
+  });
+
+  it('counts files already in their category without moving them', async () => {
+    await touch(tmp, 'Files/old.txt');
+    await touch(tmp, 'new.txt');
+    const { result, events } = await run(await approve());
+    expect(result).toMatchObject({ moved: 1, alreadyInPlace: 1 });
+    expect(events.filter((e) => e.type === 'tool_started')).toHaveLength(1);
+  });
+
+  it('journals every approved operation with its outcome', async () => {
+    await touch(tmp, 'a/x.txt');
+    const { result } = await run(await approve());
+    const records = await journalRecords(result.journal);
+    expect(records.map((r) => r.type)).toEqual([
+      'run_started',
+      'intent',
+      'outcome',
+      'intent',
+      'outcome',
+      'intent',
+      'outcome',
+      'memory',
+      'run_finished',
+    ]);
+    expect(records.at(-1)).toMatchObject({ status: 'completed', moved: 1 });
+    expect(await findAmbiguousRuns(root)).toEqual([]);
+  });
+});
+
+describe('executeRun — partial completion', () => {
+  it('never reports a destination-created/source-retained move as a success', async () => {
+    await touch(tmp, 'a.txt');
+    await touch(tmp, 'b.txt');
+    await touch(tmp, 'c.txt');
+
+    const { result, events } = await run(await approve(), {
+      deps: { moveOps: failingOnce('b.txt') },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 'partial',
+      reason: 'partial-move',
+      moved: 1,
+      memorySaved: false,
+      failure: { from: 'b.txt', to: 'Files/b.txt' },
+    });
+    expect(result.recovery).toEqual([
+      expect.objectContaining({ from: 'b.txt', to: 'Files/b.txt' }),
+    ]);
+    const finished = finishedEvents(events);
+    const partial = finished.find((f) => f.status === 'partial');
+    expect(partial).toMatchObject({ ok: false, status: 'partial' });
+    expect(finished.filter((f) => f.ok)).toHaveLength(2); // create + a.txt
+    // Execution halted: c.txt was never touched.
+    expect(await readFile(join(tmp, 'c.txt'), 'utf8')).toBe('c.txt');
+    // Both copies of b.txt exist; nothing was overwritten or deleted.
+    expect(await readFile(join(tmp, 'b.txt'), 'utf8')).toBe('b.txt');
+    expect(await readFile(join(tmp, 'Files', 'b.txt'), 'utf8')).toBe('b.txt');
+    await expect(access(join(tmp, '.cubby', 'categories.json'))).rejects.toThrow();
+  });
+
+  it('persists the partial outcome so the next proposal is blocked with recovery details', async () => {
+    await touch(tmp, 'a.txt');
+    const { result } = await run(await approve(), { deps: { moveOps: failingOnce('a.txt') } });
+
+    const runs = await findAmbiguousRuns(root);
+    expect(runs).toEqual([
+      {
+        journal: result.journal,
+        items: [expect.objectContaining({ from: 'a.txt', to: 'Files/a.txt' })],
+      },
+    ]);
+    const again = await propose({ folder: tmp, model: oneCategoryModel() });
+    expect(again).toMatchObject({ ok: false, reason: 'recovery-needed' });
+  });
+
+  it('halts on a failed move and reports exactly what completed', async () => {
+    await touch(tmp, 'a.txt');
+    await touch(tmp, 'b.txt');
+    const ops: MoveOps = {
+      ...nodeMoveOps,
+      link: async (source, destination) => {
+        if (source.endsWith('b.txt'))
+          throw Object.assign(new Error('simulated EIO'), { code: 'EIO' });
+        await nodeMoveOps.link(source, destination);
+      },
+    };
+    const { result } = await run(await approve(), { deps: { moveOps: ops } });
+    expect(result).toMatchObject({ ok: false, status: 'failed', reason: 'tool-error', moved: 1 });
+    expect(await readFile(join(tmp, 'b.txt'), 'utf8')).toBe('b.txt');
+    expect(await findAmbiguousRuns(root)).toEqual([]);
+  });
+
+  it('halts without mutating when a source changed after approval', async () => {
+    await touch(tmp, 'a.txt');
+    const plan = await approve();
+    await writeFile(join(tmp, 'a.txt'), 'edited after approval');
+    const { result } = await run(plan);
+    expect(result).toMatchObject({ ok: false, status: 'failed', moved: 0 });
+    expect(await readFile(join(tmp, 'a.txt'), 'utf8')).toBe('edited after approval');
   });
 });
 
 describe('executeRun — cancellation', () => {
-  it('halts after the current tool call when the signal fires mid-run', async () => {
-    await seed(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'Files', files: ['a.txt', 'b.txt', 'c.txt', 'd.txt'] }],
-    });
+  it('halts after the current operation and records it accurately', async () => {
+    for (const name of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) await touch(tmp, name);
     const controller = new AbortController();
-    let movesSeen = 0;
-    const emit = (e: ExecuteEvent): void => {
-      if (e.type === 'tool_started' && e.data.tool === 'move_file') {
-        movesSeen += 1;
-        // Abort after the second move starts.
-        if (movesSeen === 2) controller.abort();
-      }
-    };
-    const result = await executeRun({
-      stored,
-      request: {},
+    let moves = 0;
+
+    const { result } = await run(await approve(), {
       signal: controller.signal,
-      emit,
+      onEvent: (e) => {
+        if (e.type === 'tool_finished' && e.data.callId.startsWith('move') && ++moves === 2) {
+          controller.abort();
+        }
+      },
     });
-    expect(result.ok).toBe(false);
-    expect(result.reason).toBe('cancelled');
-    // At least the aborted-at-two call completes; the third is not started.
-    expect(result.moved).toBeGreaterThanOrEqual(2);
-    expect(result.moved).toBeLessThan(4);
+
+    expect(result).toMatchObject({ ok: false, status: 'cancelled', reason: 'cancelled', moved: 2 });
+    expect((await readdir(join(tmp, 'Files'))).sort()).toEqual(['a.txt', 'b.txt']);
+    const records = await journalRecords(result.journal);
+    expect(records.filter((r) => r.type === 'outcome' && r.status === 'ok')).toHaveLength(3);
+    expect(records.at(-1)).toMatchObject({ type: 'run_finished', status: 'cancelled', moved: 2 });
+    await expect(access(join(tmp, '.cubby', 'categories.json'))).rejects.toThrow();
   });
 
-  it('writes no memory file when cancelled', async () => {
-    await seed(['a.txt']);
-    const stored: StoredPlan = plan({
-      categories: [{ name: 'Files', files: ['a.txt'] }],
-    });
+  it('touches nothing when cancelled before it starts', async () => {
+    await touch(tmp, 'a.txt');
+    const plan = await approve();
+    const before = await snapshotTree(tmp);
     const controller = new AbortController();
-    controller.abort(); // already cancelled before we start
-    const result = await executeRun({
-      stored,
-      request: {},
-      signal: controller.signal,
-      emit: () => {},
+    controller.abort();
+    const { result } = await run(plan, { signal: controller.signal });
+    expect(result).toMatchObject({ status: 'cancelled', moved: 0 });
+    expect(await snapshotTree(tmp)).toEqual(before);
+  });
+});
+
+describe('executeRun — journal and memory failures', () => {
+  it('moves nothing when the journal cannot be opened', async () => {
+    await touch(tmp, 'a/b.txt');
+    const plan = await approve();
+    const before = await snapshotTree(tmp);
+    const { result } = await run(plan, {
+      deps: {
+        openJournal: async () => {
+          throw new Error('disk full');
+        },
+      },
     });
-    expect(result.ok).toBe(false);
-    const { access } = await import('node:fs/promises');
-    await expect(access(join(tmp, '.cubby', 'categories.json'))).rejects.toThrow();
+    expect(result).toMatchObject({
+      ok: false,
+      status: 'failed',
+      reason: 'journal-unavailable',
+      moved: 0,
+    });
+    expect(await snapshotTree(tmp)).toEqual(before);
+  });
+
+  it('a memory-write failure keeps the completed moves accurately reported', async () => {
+    await touch(tmp, 'a.txt');
+    await touch(tmp, 'sub/b.txt');
+    const { result } = await run(await approve(), {
+      deps: {
+        writeMemory: async () => {
+          throw new Error('read-only filesystem');
+        },
+      },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      status: 'completed',
+      moved: 2,
+      memorySaved: false,
+    });
+    expect(result.warning).toMatch(/read-only filesystem/);
+    expect((await readdir(join(tmp, 'Files'))).sort()).toEqual(['a.txt', 'b.txt']);
+    const records = await journalRecords(result.journal);
+    expect(records).toContainEqual(expect.objectContaining({ type: 'memory', saved: false }));
+  });
+
+  it('halts when an operation intent cannot be journaled', async () => {
+    await touch(tmp, 'a.txt');
+    let writes = 0;
+    const { result } = await run(await approve(), {
+      deps: {
+        openJournal: async () => ({
+          runId: 'r',
+          relativePath: '.cubby/journal/r.jsonl',
+          write: async () => {
+            if (++writes > 1) throw new Error('disk full');
+          },
+          close: async () => undefined,
+        }),
+      },
+    });
+    expect(result).toMatchObject({ status: 'failed', reason: 'journal-unavailable', moved: 0 });
+    expect(await readFile(join(tmp, 'a.txt'), 'utf8')).toBe('a.txt');
   });
 });

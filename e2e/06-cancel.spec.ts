@@ -37,14 +37,19 @@ test('cancelling mid-run ends with reason=cancelled; the server reports it', asy
   await page.waitForFunction(() => document.querySelectorAll('.livelog .row').length >= 1, null, {
     timeout: 10_000,
   });
-  const cancelResponse = await page.evaluate(() =>
-    fetch('/api/cancel', { method: 'POST' }).then((r) => r.status),
-  );
+  const cancelResponse = await page.evaluate(async () => {
+    const { token } = (await (await fetch('/api/session')).json()) as { token: string };
+    const response = await fetch('/api/cancel', {
+      method: 'POST',
+      headers: { 'X-Cubby-Session': token },
+    });
+    return response.status;
+  });
   // Either 200 (we won the race) or 404 (the run already finished). Both
   // are acceptable — the run_finished reason tells us which happened.
   expect([200, 404]).toContain(cancelResponse);
 
   await waitForDone(page);
-  const heading = await page.getByRole('heading').textContent();
+  const heading = await page.getByRole('heading', { level: 1 }).textContent();
   expect(heading).toMatch(/^(Cancelled|Moved)/);
 });

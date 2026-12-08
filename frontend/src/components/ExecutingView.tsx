@@ -9,7 +9,7 @@ interface Props {
 export function ExecutingView({ state, onCancel }: Props) {
   const totalFiles = state.plan.categories.reduce((sum, c) => sum + c.fileCount, 0);
   const movedSoFar = state.events.filter(
-    (e) => e.type === 'tool_finished' && e.data.callId.startsWith('move') && e.data.ok,
+    (e) => e.type === 'tool_finished' && e.data.callId.startsWith('move') && e.data.status === 'ok',
   ).length;
   return (
     <section className="hero">

@@ -1,18 +1,19 @@
-import type { PreflightLog } from '../types';
+import type { InventorySummary } from '../types';
 
 interface Props {
   folder: string;
-  log: PreflightLog;
+  inventory: InventorySummary;
 }
 
-export function HeroCard({ folder, log }: Props) {
+// Everything here describes the folder as it is: nothing has moved yet.
+export function HeroCard({ folder, inventory }: Props) {
   return (
     <section className="hero">
       <div className="eyebrow">
         <span className="dot" /> Review
       </div>
       <h1>Here's your plan.</h1>
-      <p>Rename anything that feels off, then confirm.</p>
+      <p>Nothing has moved yet. Rename anything that feels off, then confirm.</p>
 
       <div className="folder-chip">
         <span className="ico">
@@ -21,18 +22,18 @@ export function HeroCard({ folder, log }: Props) {
           </svg>
         </span>
         <span>{folder}</span>
-        <span className="count">· {log.fileCount} files</span>
+        <span className="count">· {inventory.fileCount} files</span>
       </div>
 
       <div className="receipt">
         <span className="stat">
-          <b>{log.fileCount}</b>files flattened
+          <b>{inventory.nestedFiles}</b>files in subfolders
         </span>
         <span className="stat">
-          <b>{log.emptyRemoved}</b>empty folders removed
+          <b>{inventory.folders}</b>subfolders to tidy if emptied
         </span>
         <span className="stat">
-          <b>{log.collisionsResolved}</b>name collisions resolved
+          <b>{inventory.duplicateNames}</b>duplicate names kept as “name (2)”
         </span>
       </div>
     </section>

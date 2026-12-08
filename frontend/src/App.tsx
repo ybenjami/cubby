@@ -50,7 +50,10 @@ export function App() {
               <span className="dot" /> Thinking
             </div>
             <h1>Looking through your folder…</h1>
-            <p>Flattening, cleaning up and sketching cubbies. Takes up to about 20 seconds.</p>
+            <p>
+              Reading your folder and sketching cubbies. Nothing moves yet. Takes up to about 20
+              seconds.
+            </p>
           </section>
         )}
         {state.kind === 'review' && (

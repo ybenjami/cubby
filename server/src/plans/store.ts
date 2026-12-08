@@ -3,20 +3,34 @@
 // this module for the server process; tests construct their own via
 // createPlanStore().
 
+import type { Fingerprint } from '../fs/inventory.js';
+
+// A file the proposal knows about, identified by a stable id. `path` is its
+// original location relative to the organize root; nothing has moved yet.
+export interface PlanFile {
+  readonly id: string;
+  readonly path: string;
+  readonly name: string;
+  readonly fingerprint: Fingerprint;
+}
+
 export interface PlanCategory {
   readonly name: string;
-  readonly files: readonly string[];
+  readonly fileIds: readonly string[];
 }
 
 export interface SensitiveFile {
-  readonly name: string;
+  readonly id: string;
   readonly reason: string;
 }
 
 export interface StoredPlan {
   readonly folder: string;
+  readonly files: readonly PlanFile[];
   readonly categories: readonly PlanCategory[];
   readonly sensitiveFiles: readonly SensitiveFile[];
+  // Subdirectories the inventory walked; the only ones cleanup may remove.
+  readonly directories: readonly string[];
 }
 
 export interface PlanStore {

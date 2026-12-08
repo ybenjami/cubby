@@ -4,9 +4,10 @@ import { ReviewView } from '../src/components/ReviewView';
 import { IconSprite } from '../src/icons/Sprite';
 import type { UiState } from '../src/state';
 import type { ProposedPlan } from '../src/types';
+import { envFile, inventory, notesFile } from './fixtures';
 
 const plan: ProposedPlan = {
-  preflightLog: { fileCount: 143, flattened: 123, emptyRemoved: 7, collisionsResolved: 4 },
+  inventory: inventory({ fileCount: 143, nestedFiles: 123, folders: 7, duplicateNames: 4 }),
   categories: [
     { name: 'Receipts', fileCount: 23, sampleFiles: ['receipt-2024-08.pdf', 'invoice-aug.pdf'] },
     { name: 'Screenshots', fileCount: 41, sampleFiles: ['CleanShot 2026-10-01.png'] },
@@ -14,10 +15,7 @@ const plan: ProposedPlan = {
     { name: 'Documents', fileCount: 18, sampleFiles: ['lease-addendum.pdf'] },
     { name: 'Other', fileCount: 47, sampleFiles: ['cat.gif', 'scratch.json'] },
   ],
-  sensitiveFiles: [
-    { name: '.env', reason: 'name match' },
-    { name: 'notes.txt', reason: 'contains BEGIN PRIVATE KEY' },
-  ],
+  sensitiveFiles: [envFile, notesFile],
 };
 
 const state: UiState & { kind: 'review' } = {
@@ -26,8 +24,8 @@ const state: UiState & { kind: 'review' } = {
   plan,
   renames: {},
   decisions: {
-    '.env': { action: 'leave' },
-    'notes.txt': { action: 'move', category: 'CONFIDENTIAL' },
+    f1: { action: 'leave' },
+    f2: { action: 'move', category: 'CONFIDENTIAL' },
   },
 };
 
@@ -48,8 +46,8 @@ describe('ReviewView', () => {
       </>,
     );
     expect(screen.getByRole('heading', { name: "Here's your plan." })).toBeInTheDocument();
-    // 143 files, 7 empty folders, 4 collisions in the receipt row.
-    expect(screen.getByText('143')).toBeInTheDocument();
+    // 123 nested files, 7 subfolders, 4 duplicate names in the receipt row.
+    expect(screen.getByText('123')).toBeInTheDocument();
     expect(screen.getByText('7')).toBeInTheDocument();
     expect(screen.getByText('4')).toBeInTheDocument();
     // Cubby section head includes the count.
@@ -97,8 +95,9 @@ describe('ReviewView', () => {
     );
     expect(screen.getByText('.env')).toBeInTheDocument();
     expect(screen.getByText('notes.txt')).toBeInTheDocument();
+    expect(screen.getByText('docs/notes.txt')).toBeInTheDocument();
     // The notes.txt "Move to CONFIDENTIAL/" radio must be checked.
-    const notesGroup = screen.getByRole('radiogroup', { name: /What to do with notes.txt/ });
+    const notesGroup = screen.getByRole('radiogroup', { name: /What to do with docs\/notes.txt/ });
     const confidentialOption = Array.from(notesGroup.querySelectorAll('input[type="radio"]')).find(
       (input) => (input as HTMLInputElement).checked,
     ) as HTMLInputElement | undefined;

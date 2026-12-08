@@ -21,7 +21,7 @@ test.afterEach(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-test('seed → organize → review → confirm → done flattens and groups', async ({ page }) => {
+test('seed → organize → review → confirm → done groups nested files', async ({ page }) => {
   await typeFolder(page, folder);
   await startOrganize(page);
   await waitForReview(page);
@@ -32,9 +32,13 @@ test('seed → organize → review → confirm → done flattens and groups', as
 
   await confirmPlan(page);
   await waitForDone(page);
-  await expect(page.getByRole('heading')).toContainText(/Moved 3 files into 1 folders/);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(
+    /Moved 3 files into 1 folders/,
+  );
 
-  // Files are inside the Files/ subdirectory.
+  // Files moved straight from their nested folders into Files/, and the
+  // folders they emptied were removed afterwards.
   const inside = await readdir(join(folder, 'Files'));
   expect(inside.sort()).toEqual(['a.txt', 'b.pdf', 'c.md']);
+  expect((await readdir(folder)).sort()).toEqual(['.cubby', 'Files']);
 });

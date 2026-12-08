@@ -1,5 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isReservedSegment } from './policy.js';
 
 export class ScopeError extends Error {
   readonly code = 'SCOPE_REJECTED';
@@ -22,9 +23,11 @@ export async function prepareRoot(directory: string): Promise<ScopeRoot> {
 
 interface ScopeOptions {
   readonly missingLeaf?: boolean;
+  // Only Cubby's own metadata code (memory, journal) may reach `.cubby/`.
+  readonly allowReserved?: boolean;
 }
 
-function validateInput(input: unknown): string {
+function validateInput(input: unknown, allowReserved: boolean): string {
   if (typeof input !== 'string' || input.length === 0) {
     throw new ScopeError('path must be a non-empty string');
   }
@@ -35,6 +38,9 @@ function validateInput(input: unknown): string {
   for (const part of input.split('/')) {
     if (part === '..') throw new ScopeError('parent segments are not allowed');
     if (part === '') throw new ScopeError('empty segments are not allowed');
+    if (!allowReserved && isReservedSegment(part)) {
+      throw new ScopeError('path touches a reserved directory');
+    }
   }
   return input;
 }
@@ -63,7 +69,7 @@ export async function scope(
   input: unknown,
   options: ScopeOptions = {},
 ): Promise<string> {
-  const valid = validateInput(input);
+  const valid = validateInput(input, options.allowReserved === true);
   const absolute = resolve(root.absolute, valid);
   const rel = relative(root.absolute, absolute);
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {

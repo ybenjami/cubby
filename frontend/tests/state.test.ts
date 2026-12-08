@@ -1,18 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { initialState, reducer, displayName, reviewSummary, type UiState } from '../src/state';
 import type { ExecuteEvent, ProposedPlan } from '../src/types';
+import { envFile, inventory, notesFile, runFinished, toolFinished } from './fixtures';
 
 function sampleProposedPlan(): ProposedPlan {
   return {
-    preflightLog: { fileCount: 10, flattened: 7, emptyRemoved: 2, collisionsResolved: 1 },
+    inventory: inventory({ fileCount: 10, nestedFiles: 7, folders: 2, duplicateNames: 1 }),
     categories: [
       { name: 'Receipts', fileCount: 3, sampleFiles: ['a.pdf', 'b.pdf', 'c.pdf'] },
       { name: 'Screenshots', fileCount: 4, sampleFiles: ['one.png', 'two.png'] },
     ],
-    sensitiveFiles: [
-      { name: '.env', reason: 'name match' },
-      { name: 'notes.txt', reason: 'contains BEGIN PRIVATE KEY' },
-    ],
+    sensitiveFiles: [envFile, notesFile],
   };
 }
 
@@ -46,10 +44,7 @@ describe('propose round-trip', () => {
     if (s.kind !== 'review') throw new Error('expected review');
     expect(s.plan).toBe(plan);
     expect(s.renames).toEqual({});
-    expect(s.decisions).toEqual({
-      '.env': { action: 'leave' },
-      'notes.txt': { action: 'leave' },
-    });
+    expect(s.decisions).toEqual({ f1: { action: 'leave' }, f2: { action: 'leave' } });
   });
 
   it('proposing → rest on PROPOSE_ERR with message', () => {
@@ -74,7 +69,7 @@ describe('RENAME', () => {
     folder: '/a',
     plan,
     renames: {},
-    decisions: { '.env': { action: 'leave' }, 'notes.txt': { action: 'leave' } },
+    decisions: { f1: { action: 'leave' }, f2: { action: 'leave' } },
   };
 
   it('adds a rename', () => {
@@ -105,18 +100,18 @@ describe('DECIDE', () => {
     folder: '/a',
     plan,
     renames: {},
-    decisions: { '.env': { action: 'leave' }, 'notes.txt': { action: 'leave' } },
+    decisions: { f1: { action: 'leave' }, f2: { action: 'leave' } },
   };
 
   it('updates the decision for one file', () => {
     const s = reducer(reviewState, {
       type: 'DECIDE',
-      file: '.env',
+      fileId: 'f1',
       decision: { action: 'move', category: 'CONFIDENTIAL' },
     });
     if (s.kind !== 'review') throw new Error('expected review');
-    expect(s.decisions['.env']).toEqual({ action: 'move', category: 'CONFIDENTIAL' });
-    expect(s.decisions['notes.txt']).toEqual({ action: 'leave' });
+    expect(s.decisions.f1).toEqual({ action: 'move', category: 'CONFIDENTIAL' });
+    expect(s.decisions.f2).toEqual({ action: 'leave' });
   });
 });
 
@@ -127,7 +122,7 @@ describe('execute flow', () => {
     folder: '/a',
     plan,
     renames: { Receipts: 'Bills' },
-    decisions: { '.env': { action: 'leave' }, 'notes.txt': { action: 'leave' } },
+    decisions: { f1: { action: 'leave' }, f2: { action: 'leave' } },
   };
 
   it('review → executing on START_EXECUTE carries plan + renames + decisions', () => {
@@ -147,11 +142,11 @@ describe('execute flow', () => {
     };
     const finished: ExecuteEvent = {
       type: 'tool_finished',
-      data: { callId: 'create-1', ok: true, durationMs: 1 },
+      data: toolFinished('create-1'),
     };
     const run: ExecuteEvent = {
       type: 'run_finished',
-      data: { ok: true, moved: 7, folders: 2, sensitiveHandled: 0, durationMs: 42 },
+      data: runFinished({ moved: 7, folders: 2, durationMs: 42 }),
     };
     const afterStarted = reducer(executing, { type: 'EVENT', event: started });
     const afterFinished = reducer(afterStarted, { type: 'EVENT', event: finished });
@@ -185,7 +180,7 @@ describe('START_OVER', () => {
       {
         kind: 'done',
         folder: '/a',
-        summary: { ok: true, moved: 1, folders: 1, sensitiveHandled: 0, durationMs: 1 },
+        summary: runFinished({ moved: 1, folders: 1 }),
         events: [],
       },
     ];
@@ -200,6 +195,8 @@ describe('helpers', () => {
   it('displayName falls back to the original when no rename exists', () => {
     expect(displayName({}, 'Receipts')).toBe('Receipts');
     expect(displayName({ Receipts: 'Bills' }, 'Receipts')).toBe('Bills');
+    expect(displayName({}, 'constructor')).toBe('constructor');
+    expect(displayName({}, 'toString')).toBe('toString');
   });
 
   it('reviewSummary counts files and categories including sensitive moves', () => {
@@ -210,8 +207,8 @@ describe('helpers', () => {
       plan,
       renames: {},
       decisions: {
-        '.env': { action: 'leave' as const },
-        'notes.txt': { action: 'move' as const, category: 'CONFIDENTIAL' },
+        f1: { action: 'leave' as const },
+        f2: { action: 'move' as const, category: 'CONFIDENTIAL' },
       },
     };
     const summary = reviewSummary(state);

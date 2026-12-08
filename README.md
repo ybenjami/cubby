@@ -1,8 +1,9 @@
 # Cubby
 
-Cubby cleans up one messy folder. You type a path, Cubby flattens the folder,
-proposes a plan of categories, you confirm, and every file lands in a
-subfolder. It runs on your own machine.
+Cubby cleans up one messy folder. You type a path, Cubby looks through it
+(subfolders included) and proposes a plan of categories, you confirm, and
+every file lands in a subfolder. Nothing changes until you confirm. It runs
+on your own machine and only listens on `127.0.0.1`.
 
 `docs/intent.md` says why Cubby exists. `docs/SPEC.md` says what it does and
 how it's built. `docs/PLAN.md` sequences the work. `docs/STATUS.md` says where
@@ -49,13 +50,13 @@ To stop, click the terminal and press **Ctrl + C**.
 1. Type the full path to the folder you want to tidy. `/Users/you/Downloads`
    is a good first try.
 2. Click **Organize**.
-3. Cubby flattens the folder (moves everything out of subfolders to the top)
-   and asks the model to propose categories. This takes up to about 20
-   seconds.
+3. Cubby reads the folder and asks the model to propose categories. This
+   takes up to about 20 seconds and changes nothing.
 4. The plan shows up. Rename any category if you like.
 5. If anything looks sensitive (`.env`, keys, tokens, …), Cubby leaves it
    alone unless you tell it otherwise.
-6. Click **Confirm and move**. Every file lands in its folder. Cubby
+6. Click **Confirm and move**. Every file moves straight from where it is
+   into its folder, and subfolders that end up empty are removed. Cubby
    remembers your category names for next time (in a small file called
    `.cubby/categories.json` inside the folder itself).
 
@@ -84,23 +85,27 @@ CUBBY_TEST_WORKERS=2 npm run test:e2e
 
 ## Where your data lives
 
-Everything Cubby organizes lives in the folder you pointed at. Cubby writes
-one small file — `.cubby/categories.json` — inside that folder, to remember
-your categories for next time. Deleting that file resets Cubby's memory for
-that folder.
+Everything Cubby organizes lives in the folder you pointed at. Inside it,
+Cubby keeps a `.cubby/` folder with `categories.json` (your categories, for
+next time; delete it to reset) and `journal/`, a record of every move each
+run made.
 
 There is no undo button. Cubby never overwrites an existing file: if two
-files have the same name during the flatten step, the later one becomes
-`name (2).ext`, `name (3).ext`, and so on. But if you confirm the plan and
-then change your mind, you have to move things back by hand.
+files with the same name land in the same category, the later one becomes
+`name (2).ext`, `name (3).ext`, and so on. If a move only half-completes
+(for example, the original can't be deleted), Cubby stops, shows you both
+paths, and refuses to organize that folder again until you've checked them
+and deleted the journal file it names.
 
 ## What Cubby refuses to do
 
-- Organize `/`, `/etc`, `/System`, `/Library`, `/usr`, `/var`, `/private`,
-  `C:\Windows`, `C:\Program Files`, or your home directory itself — only
-  folders inside your home are fair game.
-- Touch top-level dot-entries like `.git`, `.DS_Store`, or `.cubby/` during
-  the flatten / empty-removal steps.
+- Organize anything outside your home folder, your home folder itself,
+  system folders, hidden folders (`~/.ssh`), app data (`~/Library`,
+  `AppData`) or a code repository. (`CUBBY_ALLOWED_ROOTS` changes the
+  allowed roots; the tests use it.)
+- Touch hidden folders, repositories nested inside the folder, or system
+  files like `.DS_Store` — at any depth.
+- Move a file that looks sensitive unless you tell it to.
 - Read a file whose name looks sensitive (`.env`, `*.pem`, `*.key`,
   `id_rsa`, `credentials*`, `*secret*`, `*token*`). These are surfaced to
   you unread for an explicit decision.

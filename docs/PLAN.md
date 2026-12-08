@@ -12,7 +12,7 @@ No code is written until the open questions below are resolved.
 ## Decisions (resolved before Phase 0)
 
 1. **API shape — 3 endpoints.** `POST /api/propose` (synchronous;
-   folds preflight + flatten + delete-empty + propose),
+   folds preflight + inventory + propose; read-only since Phase 9),
    `POST /api/execute` (SSE stream of tool-call events; accepts
    renames and sensitive decisions in the body), `POST /api/cancel`
    (explicit cancel — single-slot, no `runId`). SPEC §Architecture
@@ -360,6 +360,47 @@ Important.
 **Done when.** A non-technical reader can follow the README to the
 URL and complete one Organize without further instruction.
 
+### Phase 9 — Security and execution-reliability remediation
+
+**Goal.** Close three architectural-review findings: the proposal
+mutated the folder before approval (critical), the filesystem security
+boundary was incomplete (critical), and partial moves were reported as
+successes (high). SPEC Concerns 12–15 and F2–F11 describe the result.
+
+**Work, in isolated increments.**
+
+1. _Read-only proposal._ Replace flatten + delete-empty with a virtual
+   inventory (`server/src/fs/inventory.ts`): original relative paths,
+   stable ids, stat fingerprints. The model returns ids; the server
+   reconciles. Delete `fs/flatten.ts`, `fs/empty.ts` and the flatten
+   demo script. Execution plan (`agent/executionPlan.ts`) validates the
+   whole plan against the live folder, picks non-overwriting destinations
+   deterministically and authorizes post-run cleanup of emptied folders.
+2. _Security boundary._ Bind to `127.0.0.1`; Host / Origin / session
+   token guard (`server/src/http/guard.ts`, `GET /api/session`);
+   approved-root allowlist with protected folders in preflight; reserved
+   `.cubby` / `.git` segments in `scope()`; category-name rules
+   (`fs/categoryName.ts`); memory through no-follow, exclusive, atomic
+   metadata helpers (`fs/metadata.ts`); fingerprint re-checks right
+   before each move.
+3. _Execution reliability._ `moveFile` returns a `moved` / `partial` /
+   `failed` union with injectable fs ops; the executor handles it
+   exhaustively, halts on partial or failed, writes an fsynced journal
+   (`agent/journal.ts`), keeps completed moves on memory failure, and
+   propose refuses ambiguous folders with recovery details.
+4. _UI._ Session token in the API client; review shows planned, not
+   completed, work; sensitive cards keyed by id and show paths; live log
+   marks partial rows; Done view per run status with a recovery block.
+
+**Tests.** SPEC §Testing plan lists them. Fault injection is
+deterministic: injected `link` / `unlink` / `copyFile` / journal /
+memory failures in Vitest, a SIGKILLed child process for journal
+durability, and a read-only source folder for a real partial move in
+Playwright.
+
+**Done when.** `npm run check` is green; every acceptance criterion in
+the remediation brief maps to a passing test.
+
 ## Testing strategy (across phases)
 
 - **Unit (Vitest).** Pure functions and small components. No network,
@@ -375,15 +416,15 @@ URL and complete one Organize without further instruction.
 
 ## Risks and mitigations
 
-| Risk                                                                   | Mitigation                                                                                                           |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| SSE breaks through Vite dev proxy                                      | Pin Vite proxy config explicitly; one integration test runs through the proxy, not direct.                           |
-| `link()` fails across filesystems (encrypted volumes, external drives) | Catch `EXDEV`; fall back to `copyFile` + `unlink`; log the fallback in the activity feed.                            |
-| SF Pro unavailable off Apple → Inter fallback shifts headline metrics  | Re-measure display sizes with Inter present at Phase 6; accept minor shift or tune letter-spacing.                   |
-| `gpt-4o-mini` tool-calling latency > 20 s at 200 files                 | Measure in Phase 4; if slow, cut peek budget or move to `gpt-4o`. No silent fallback.                                |
-| 500-file cap feels arbitrary to users                                  | Preflight error names the cap and the actual count so the user knows what to prune.                                  |
-| In-memory plan lost on server restart                                  | SPEC Concern 4 — deliberate. User restarts the flow.                                                                 |
-| Partial move after a crash                                             | Memory file is written only on clean finish; a partial run leaves the folder half-sorted but no file is overwritten. |
+| Risk                                                                   | Mitigation                                                                                                  |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| SSE breaks through Vite dev proxy                                      | Pin Vite proxy config explicitly; one integration test runs through the proxy, not direct.                  |
+| `link()` fails across filesystems (encrypted volumes, external drives) | Catch `EXDEV`; fall back to `copyFile` + `unlink`; log the fallback in the activity feed.                   |
+| SF Pro unavailable off Apple → Inter fallback shifts headline metrics  | Re-measure display sizes with Inter present at Phase 6; accept minor shift or tune letter-spacing.          |
+| `gpt-4o-mini` tool-calling latency > 20 s at 200 files                 | Measure in Phase 4; if slow, cut peek budget or move to `gpt-4o`. No silent fallback.                       |
+| 500-file cap feels arbitrary to users                                  | Preflight error names the cap and the actual count so the user knows what to prune.                         |
+| In-memory plan lost on server restart                                  | SPEC Concern 4 — deliberate. User restarts the flow.                                                        |
+| Partial move after a crash                                             | Phase 9: fsynced execution journal; ambiguous runs block the next proposal; memory only on a completed run. |
 
 ## Out of scope (reaffirmed from SPEC §Scope)
 

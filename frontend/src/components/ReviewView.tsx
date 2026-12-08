@@ -8,7 +8,7 @@ import type { SensitiveAction } from '../types';
 interface Props {
   state: UiState & { kind: 'review' };
   onRename: (from: string, to: string) => void;
-  onDecide: (file: string, decision: SensitiveAction) => void;
+  onDecide: (fileId: string, decision: SensitiveAction) => void;
   onConfirm: () => void;
   onStartOver: () => void;
 }
@@ -27,7 +27,7 @@ export function ReviewView({ state, onRename, onDecide, onConfirm, onStartOver }
 
   return (
     <>
-      <HeroCard folder={folder} log={plan.preflightLog} />
+      <HeroCard folder={folder} inventory={plan.inventory} />
 
       <div className="section-head">
         <h2>
@@ -56,15 +56,15 @@ export function ReviewView({ state, onRename, onDecide, onConfirm, onStartOver }
               : `${plan.sensitiveFiles.length} files need your call`}
           </h3>
           <p className="lead">
-            These look sensitive. We didn't peek — you decide what happens to them.
+            These look sensitive and stay exactly where they are unless you say otherwise.
           </p>
           {plan.sensitiveFiles.map((file) => (
             <SensitiveCard
-              key={file.name}
+              key={file.id}
               file={file}
               categoryOptions={categoryNames}
-              decision={decisions[file.name] ?? { action: 'leave' }}
-              onDecide={(decision) => onDecide(file.name, decision)}
+              decision={decisions[file.id] ?? { action: 'leave' }}
+              onDecide={(decision) => onDecide(file.id, decision)}
             />
           ))}
         </div>

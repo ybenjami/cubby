@@ -1,26 +1,46 @@
 import { useCallback, useReducer, useRef } from 'react';
-import { cancel, executeStream, propose } from './api';
+import { cancel, executeStream, propose, type ProposeFailure } from './api';
 import { initialState, reducer } from './state';
 import type { SensitiveAction } from './types';
 
-function readableProposeError(result: {
-  reason: string;
-  message?: string;
-  fileCount?: number;
-}): string {
+function recoveryMessage(runs: ProposeFailure['runs']): string {
+  const run = runs?.[0];
+  if (!run) return 'An earlier run did not finish cleanly. Nothing was changed.';
+  const where = run.items
+    .map((item) => (item.from && item.to ? `${item.from} and ${item.to}` : (item.path ?? '')))
+    .filter((text) => text.length > 0)
+    .join('; ');
+  return (
+    `An earlier run left files in an uncertain state${where ? ` (${where})` : ''}. ` +
+    `Check those paths, then delete ${run.journal} inside the folder to organize it again. ` +
+    'Nothing was changed.'
+  );
+}
+
+const PROPOSE_MESSAGES: Record<string, string> = {
+  'not-a-directory': 'That path is not a directory.',
+  'refused-system-path': "Cubby won't touch system folders.",
+  'not-found': "That folder doesn't exist.",
+  'outside-allowed-root': 'Cubby only organizes folders inside your home folder.',
+  'protected-folder':
+    'Cubby leaves hidden folders, app data and code repositories alone. Pick another folder.',
+  unauthorized: 'Cubby lost its connection to the server. Reload the page and try again.',
+};
+
+function readableProposeError(result: ProposeFailure): string {
   switch (result.reason) {
-    case 'not-a-directory':
-      return 'That path is not a directory.';
-    case 'refused-system-path':
-      return "Cubby won't touch system folders.";
-    case 'not-found':
-      return "That folder doesn't exist.";
     case 'too-many-files':
       return `Too many files (${result.fileCount ?? 'over 500'}). Pick a smaller folder.`;
     case 'no-model':
       return result.message ?? 'OPENAI_API_KEY is not set.';
+    case 'model-failed':
+      return "The model didn't return a usable plan. Nothing was changed. Try again.";
+    case 'recovery-needed':
+      return recoveryMessage(result.runs);
     default:
-      return result.message ?? 'Something went wrong.';
+      return Object.hasOwn(PROPOSE_MESSAGES, result.reason)
+        ? PROPOSE_MESSAGES[result.reason]!
+        : (result.message ?? 'Something went wrong.');
   }
 }
 
@@ -29,7 +49,7 @@ export interface UseOrganizeResult {
   setFolder: (folder: string) => void;
   organize: () => Promise<void>;
   rename: (from: string, to: string) => void;
-  decide: (file: string, decision: SensitiveAction) => void;
+  decide: (fileId: string, decision: SensitiveAction) => void;
   confirm: () => Promise<void>;
   cancelRun: () => Promise<void>;
   startOver: () => void;
@@ -58,7 +78,7 @@ export function useOrganize(defaultFolder: string): UseOrganizeResult {
     [],
   );
   const decide = useCallback(
-    (file: string, decision: SensitiveAction) => dispatch({ type: 'DECIDE', file, decision }),
+    (fileId: string, decision: SensitiveAction) => dispatch({ type: 'DECIDE', fileId, decision }),
     [],
   );
 
@@ -69,11 +89,20 @@ export function useOrganize(defaultFolder: string): UseOrganizeResult {
     const controller = new AbortController();
     streamController.current = controller;
     try {
+      let finished = false;
       for await (const event of executeStream(
         { renames, sensitiveDecisions: decisions },
         controller.signal,
       )) {
+        if (event.type === 'run_finished') finished = true;
         dispatch({ type: 'EVENT', event });
+      }
+      if (!finished) {
+        dispatch({
+          type: 'EXECUTE_ERR',
+          message:
+            'The run ended without a final report. Some files may have moved; check the folder and its .cubby/journal before organizing again.',
+        });
       }
     } catch (error) {
       dispatch({

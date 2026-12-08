@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { App } from '../src/App';
 import type { ProposedPlan } from '../src/types';
+import { inventory, json, routedFetch, sessionRoute } from './fixtures';
 
 const originalFetch = globalThis.fetch;
 
@@ -11,7 +12,7 @@ afterEach(() => {
 });
 
 const samplePlan: ProposedPlan = {
-  preflightLog: { fileCount: 2, flattened: 2, emptyRemoved: 0, collisionsResolved: 0 },
+  inventory: inventory(),
   categories: [{ name: 'Files', fileCount: 2, sampleFiles: ['a.txt', 'b.txt'] }],
   sensitiveFiles: [],
 };
@@ -24,12 +25,9 @@ describe('App', () => {
   });
 
   it('⌘↵ from the rest view fires an organize request', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(samplePlan), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
+    globalThis.fetch = vi.fn(
+      routedFetch({ ...sessionRoute, '/api/propose': () => json(samplePlan) }),
+    ) as unknown as typeof fetch;
     render(<App />);
     fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
     await screen.findByRole('heading', { name: "Here's your plan." });

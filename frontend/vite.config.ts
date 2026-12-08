@@ -21,8 +21,9 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      // The API binds to 127.0.0.1 only; `localhost` may resolve to ::1.
       '/api': {
-        target: 'http://localhost:5174',
+        target: 'http://127.0.0.1:5174',
         changeOrigin: true,
         ws: false,
       },

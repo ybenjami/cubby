@@ -35,7 +35,7 @@ export type Action =
   | { type: 'PROPOSE_OK'; plan: ProposedPlan }
   | { type: 'PROPOSE_ERR'; message: string }
   | { type: 'RENAME'; from: string; to: string }
-  | { type: 'DECIDE'; file: string; decision: SensitiveAction }
+  | { type: 'DECIDE'; fileId: string; decision: SensitiveAction }
   | { type: 'START_EXECUTE' }
   | { type: 'EVENT'; event: ExecuteEvent }
   | { type: 'MARK_CANCELLING' }
@@ -48,7 +48,7 @@ export function initialState(folder: string): UiState {
 
 function defaultDecisionsFor(plan: ProposedPlan): Record<string, SensitiveAction> {
   const decisions: Record<string, SensitiveAction> = {};
-  for (const file of plan.sensitiveFiles) decisions[file.name] = { action: 'leave' };
+  for (const file of plan.sensitiveFiles) decisions[file.id] = { action: 'leave' };
   return decisions;
 }
 
@@ -84,7 +84,7 @@ const handlers: { [K in Action['type']]: Handler<Extract<Action, { type: K }>> }
 
   DECIDE: (state, action) =>
     state.kind === 'review'
-      ? { ...state, decisions: { ...state.decisions, [action.file]: action.decision } }
+      ? { ...state, decisions: { ...state.decisions, [action.fileId]: action.decision } }
       : state,
 
   START_EXECUTE: (state) => (state.kind === 'review' ? startExecute(state) : state),
@@ -138,7 +138,7 @@ export function reducer(state: UiState, action: Action): UiState {
 
 // Derive the final display name for a category under the current renames.
 export function displayName(renames: Record<string, string>, original: string): string {
-  return renames[original] ?? original;
+  return Object.hasOwn(renames, original) ? renames[original]! : original;
 }
 
 // Derive the summary line shown in the plan-review bottombar.
@@ -150,7 +150,7 @@ export function reviewSummary(state: UiState & { kind: 'review' }): {
   for (const cat of state.plan.categories) files += cat.fileCount;
   let sensitiveMoves = 0;
   for (const file of state.plan.sensitiveFiles) {
-    const d = state.decisions[file.name];
+    const d = state.decisions[file.id];
     if (d && d.action === 'move') sensitiveMoves += 1;
   }
   files += sensitiveMoves;
@@ -158,7 +158,7 @@ export function reviewSummary(state: UiState & { kind: 'review' }): {
     state.plan.categories.map((c) => displayName(state.renames, c.name)),
   );
   for (const file of state.plan.sensitiveFiles) {
-    const d = state.decisions[file.name];
+    const d = state.decisions[file.id];
     if (d && d.action === 'move') categoryNames.add(d.category);
   }
   return { files, categories: categoryNames.size };

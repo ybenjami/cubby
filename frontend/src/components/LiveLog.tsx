@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { ExecuteEvent, ToolFinished, ToolStarted } from '../types';
+import type { ExecuteEvent, OperationStatus, ToolFinished, ToolStarted } from '../types';
 
 interface Props {
   events: ExecuteEvent[];
@@ -9,10 +9,18 @@ interface Row {
   callId: string;
   tool: ToolStarted['tool'];
   args: string;
-  status: 'running' | 'ok' | 'error';
+  status: 'running' | OperationStatus;
   durationMs?: number;
   error?: string;
 }
+
+const ROW_CLASS: Record<Row['status'], string> = {
+  running: 'row',
+  ok: 'row',
+  skipped: 'row skip',
+  failed: 'row err',
+  partial: 'row partial',
+};
 
 function summarizeArgs(args: Record<string, unknown>): string {
   if ('from' in args && 'to' in args) return `${args.from as string} → ${args.to as string}`;
@@ -35,7 +43,7 @@ function foldRows(events: ExecuteEvent[]): Row[] {
       const data = event.data as ToolFinished;
       const existing = rows.get(data.callId);
       if (existing) {
-        existing.status = data.ok ? 'ok' : 'error';
+        existing.status = data.status;
         existing.durationMs = data.durationMs;
         existing.error = data.error;
       }
@@ -58,12 +66,15 @@ export function LiveLog({ events }: Props) {
   return (
     <div className="livelog" ref={ref} aria-live="polite" aria-label="activity log">
       {rows.map((row) => (
-        <div key={row.callId} className={`row${row.status === 'error' ? ' err' : ''}`}>
+        <div key={row.callId} className={ROW_CLASS[row.status]} data-status={row.status}>
           <div className="tool">{row.tool}</div>
           <div className="args">
             <code>{row.args}</code>
           </div>
           <div className="dur">{row.status === 'running' ? '…' : `${row.durationMs ?? 0} ms`}</div>
+          {(row.status === 'partial' || row.status === 'failed') && row.error && (
+            <div className="note">{row.error}</div>
+          )}
         </div>
       ))}
     </div>

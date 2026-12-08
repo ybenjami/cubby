@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
@@ -5,6 +6,9 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     environment: 'node',
     reporters: 'default',
+    // Tests organize throwaway folders under the OS temp directory, which is
+    // outside the default allowlist (the home directory).
+    env: { CUBBY_ALLOWED_ROOTS: tmpdir() },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html'],

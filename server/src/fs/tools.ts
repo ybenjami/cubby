@@ -1,5 +1,6 @@
 import {
   constants,
+  copyFile,
   link,
   lstat,
   mkdir,
@@ -8,7 +9,6 @@ import {
   rmdir,
   unlink,
 } from 'node:fs/promises';
-import { copyFile } from 'node:fs/promises';
 import { scope, type ScopeRoot } from './scope.js';
 
 const MAX_READ_BYTES = 4 * 1024;
@@ -29,15 +29,6 @@ export interface CreateResult {
 export interface RemoveResult {
   readonly removed: string;
 }
-
-export type MoveResult =
-  | { readonly moved: { readonly from: string; readonly to: string } }
-  | {
-      readonly completed: false;
-      readonly destinationCreated: true;
-      readonly sourceRetained: true;
-      readonly message: string;
-    };
 
 export async function listDirectory(root: ScopeRoot, path: string): Promise<DirectoryEntry[]> {
   const absolute = await scope(root, path);
@@ -78,32 +69,116 @@ export async function removeEmptySubdirectory(
   return { removed: path };
 }
 
-export async function moveFile(root: ScopeRoot, from: string, to: string): Promise<MoveResult> {
-  const source = await scope(root, from);
-  const destination = await scope(root, to, { missingLeaf: true });
-  const stat = await lstat(source);
-  if (!stat.isFile()) throw new Error('source is not a regular file');
+// Moves are non-overwriting: `link` (or an exclusive copy across devices)
+// creates the destination only if nothing is there, then the source is
+// unlinked. The outcome is a discriminated union so every caller has to
+// decide what a partial move means for it; nothing is thrown for a
+// filesystem failure.
+export type MoveOutcome =
+  | { readonly status: 'moved'; readonly from: string; readonly to: string }
+  | {
+      readonly status: 'partial';
+      readonly from: string;
+      readonly to: string;
+      readonly message: string;
+    }
+  | {
+      readonly status: 'failed';
+      readonly from: string;
+      readonly to: string;
+      readonly error: string;
+    };
 
+export interface MoveRequest {
+  readonly from: string;
+  readonly to: string;
+}
+
+// The filesystem calls a move makes, injectable so tests can simulate a
+// failure at each step deterministically.
+export interface MoveOps {
+  readonly link: (source: string, destination: string) => Promise<void>;
+  readonly unlink: (path: string) => Promise<void>;
+  readonly copyFile: (source: string, destination: string, mode: number) => Promise<void>;
+}
+
+export const nodeMoveOps: MoveOps = { link, unlink, copyFile };
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function exists(absolute: string): Promise<boolean> {
   try {
-    await link(source, destination);
+    await lstat(absolute);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Returns null once the destination holds the file, or the outcome to report
+// if it does not.
+async function placeDestination(
+  source: string,
+  destination: string,
+  ops: MoveOps,
+): Promise<{ readonly status: 'failed' | 'partial'; readonly detail: string } | null> {
+  try {
+    await ops.link(source, destination);
+    return null;
   } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err.code === 'EEXIST') throw new Error('destination already exists');
-    if (err.code !== 'EXDEV') throw error;
-    // Cross-device move: fall back to an exclusive copy.
-    await copyFile(source, destination, constants.COPYFILE_EXCL);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return { status: 'failed', detail: 'destination already exists' };
+    if (code !== 'EXDEV') return { status: 'failed', detail: errorMessage(error) };
+  }
+  try {
+    await ops.copyFile(source, destination, constants.COPYFILE_EXCL);
+    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return { status: 'failed', detail: 'destination already exists' };
+    if (await exists(destination)) {
+      return {
+        status: 'partial',
+        detail: `Copy failed after the destination was created (${errorMessage(error)}). The destination may be incomplete; the source is intact.`,
+      };
+    }
+    return { status: 'failed', detail: errorMessage(error) };
+  }
+}
+
+export async function moveFile(
+  root: ScopeRoot,
+  request: MoveRequest,
+  ops: MoveOps = nodeMoveOps,
+): Promise<MoveOutcome> {
+  const { from, to } = request;
+  let source: string;
+  let destination: string;
+  try {
+    source = await scope(root, from);
+    destination = await scope(root, to, { missingLeaf: true });
+    const stat = await lstat(source);
+    if (!stat.isFile())
+      return { status: 'failed', from, to, error: 'source is not a regular file' };
+  } catch (error) {
+    return { status: 'failed', from, to, error: errorMessage(error) };
   }
 
+  const placed = await placeDestination(source, destination, ops);
+  if (placed?.status === 'failed') return { status: 'failed', from, to, error: placed.detail };
+  if (placed?.status === 'partial') return { status: 'partial', from, to, message: placed.detail };
+
   try {
-    await unlink(source);
-  } catch {
+    await ops.unlink(source);
+  } catch (error) {
     return {
-      completed: false,
-      destinationCreated: true,
-      sourceRetained: true,
-      message: 'Both paths may exist. Inspect them before any retry.',
+      status: 'partial',
+      from,
+      to,
+      message: `The destination was created but the source could not be removed (${errorMessage(error)}). Both paths exist; inspect them before any retry.`,
     };
   }
-
-  return { moved: { from, to } };
+  return { status: 'moved', from, to };
 }

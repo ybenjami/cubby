@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile, readFile as fsReadFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  readFile as fsReadFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareRoot } from '../src/fs/scope.js';
@@ -7,8 +16,10 @@ import {
   createSubdirectory,
   listDirectory,
   moveFile,
+  nodeMoveOps,
   readFile,
   removeEmptySubdirectory,
+  type MoveOps,
 } from '../src/fs/tools.js';
 
 let tmp: string;
@@ -90,38 +101,133 @@ describe('removeEmptySubdirectory', () => {
   });
 });
 
-describe('moveFile', () => {
+describe('moveFile — outcomes', () => {
   it('moves a file and leaves no trace at the source', async () => {
     await writeFile(join(tmp, 'a.txt'), 'hello', 'utf8');
-    const result = await moveFile(root, 'a.txt', 'b.txt');
-    expect(result).toEqual({ moved: { from: 'a.txt', to: 'b.txt' } });
-    const text = await fsReadFile(join(tmp, 'b.txt'), 'utf8');
-    expect(text).toBe('hello');
-    await expect(fsReadFile(join(tmp, 'a.txt'), 'utf8')).rejects.toSatisfy((error: unknown) => {
-      return (error as NodeJS.ErrnoException).code === 'ENOENT';
-    });
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' });
+    expect(result).toEqual({ status: 'moved', from: 'a.txt', to: 'b.txt' });
+    expect(await fsReadFile(join(tmp, 'b.txt'), 'utf8')).toBe('hello');
+    await expect(lstat(join(tmp, 'a.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('refuses to overwrite an existing destination', async () => {
+  it('fails without touching either file when the destination exists', async () => {
     await writeFile(join(tmp, 'src.txt'), 'one');
     await writeFile(join(tmp, 'dst.txt'), 'two');
-    await expect(moveFile(root, 'src.txt', 'dst.txt')).rejects.toThrow(/already exists/);
-    // Both files untouched.
+    const result = await moveFile(root, { from: 'src.txt', to: 'dst.txt' });
+    expect(result).toMatchObject({ status: 'failed', error: 'destination already exists' });
     expect(await fsReadFile(join(tmp, 'src.txt'), 'utf8')).toBe('one');
     expect(await fsReadFile(join(tmp, 'dst.txt'), 'utf8')).toBe('two');
   });
 
-  it('moves into an existing subdirectory', async () => {
-    await writeFile(join(tmp, 'note.md'), 'content');
+  it('moves from a nested directory into an existing subdirectory', async () => {
+    await mkdir(join(tmp, 'deep', 'er'), { recursive: true });
+    await writeFile(join(tmp, 'deep', 'er', 'note.md'), 'content');
     await mkdir(join(tmp, 'archive'));
-    const result = await moveFile(root, 'note.md', 'archive/note.md');
-    expect(result).toEqual({ moved: { from: 'note.md', to: 'archive/note.md' } });
-    const text = await fsReadFile(join(tmp, 'archive', 'note.md'), 'utf8');
-    expect(text).toBe('content');
+    const result = await moveFile(root, { from: 'deep/er/note.md', to: 'archive/note.md' });
+    expect(result.status).toBe('moved');
+    expect(await fsReadFile(join(tmp, 'archive', 'note.md'), 'utf8')).toBe('content');
   });
 
-  it('refuses a non-regular source', async () => {
+  it('fails on a non-regular source', async () => {
     await mkdir(join(tmp, 'dir-source'));
-    await expect(moveFile(root, 'dir-source', 'moved')).rejects.toThrow(/not a regular file/);
+    const result = await moveFile(root, { from: 'dir-source', to: 'moved' });
+    expect(result).toMatchObject({ status: 'failed', error: 'source is not a regular file' });
+  });
+});
+
+describe('moveFile — scope enforcement', () => {
+  const escapes: [string, string][] = [
+    ['absolute source', '/etc/hosts'],
+    ['traversal source', '../outside.txt'],
+    ['reserved .cubby segment', '.cubby/categories.json'],
+    ['reserved .git segment', 'repo/.git/config'],
+  ];
+  for (const [label, from] of escapes) {
+    it(`fails for ${label}`, async () => {
+      const result = await moveFile(root, { from, to: 'x.txt' });
+      expect(result.status).toBe('failed');
+    });
+  }
+
+  it('fails for an absolute or escaping destination', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    for (const to of ['/tmp/evil.txt', '../evil.txt', '.cubby/evil.txt']) {
+      expect((await moveFile(root, { from: 'a.txt', to })).status).toBe('failed');
+    }
+    expect(await fsReadFile(join(tmp, 'a.txt'), 'utf8')).toBe('a');
+  });
+
+  it('fails when the destination path crosses a symlink', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'cubby-outside-'));
+    try {
+      await writeFile(join(tmp, 'a.txt'), 'a');
+      await symlink(outside, join(tmp, 'Linked'));
+      const result = await moveFile(root, { from: 'a.txt', to: 'Linked/a.txt' });
+      expect(result.status).toBe('failed');
+      expect(await readdir(outside)).toEqual([]);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('moveFile — fault injection', () => {
+  const failWith = (code: string) => async (): Promise<void> => {
+    throw Object.assign(new Error(`simulated ${code}`), { code });
+  };
+
+  it('reports partial when the destination was created but the source could not be removed', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    const ops: MoveOps = { ...nodeMoveOps, unlink: failWith('EPERM') };
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' }, ops);
+    expect(result.status).toBe('partial');
+    if (result.status === 'partial') expect(result.message).toMatch(/Both paths exist/);
+    expect(await fsReadFile(join(tmp, 'a.txt'), 'utf8')).toBe('a');
+    expect(await fsReadFile(join(tmp, 'b.txt'), 'utf8')).toBe('a');
+  });
+
+  it('reports failed and creates nothing when link fails', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    const ops: MoveOps = { ...nodeMoveOps, link: failWith('EACCES') };
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' }, ops);
+    expect(result.status).toBe('failed');
+    await expect(lstat(join(tmp, 'b.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('falls back to an exclusive copy across devices', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    const ops: MoveOps = { ...nodeMoveOps, link: failWith('EXDEV') };
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' }, ops);
+    expect(result.status).toBe('moved');
+    expect(await fsReadFile(join(tmp, 'b.txt'), 'utf8')).toBe('a');
+  });
+
+  it('reports partial when a cross-device copy fails after creating the destination', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    const ops: MoveOps = {
+      ...nodeMoveOps,
+      link: failWith('EXDEV'),
+      copyFile: async (_source, destination) => {
+        await writeFile(destination, 'half');
+        throw Object.assign(new Error('simulated ENOSPC'), { code: 'ENOSPC' });
+      },
+    };
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' }, ops);
+    expect(result.status).toBe('partial');
+    expect(await fsReadFile(join(tmp, 'a.txt'), 'utf8')).toBe('a');
+  });
+
+  it('reports failed when a cross-device copy fails before creating anything', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    const ops: MoveOps = { ...nodeMoveOps, link: failWith('EXDEV'), copyFile: failWith('EIO') };
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' }, ops);
+    expect(result.status).toBe('failed');
+  });
+
+  it('reports failed when a cross-device copy finds the destination taken', async () => {
+    await writeFile(join(tmp, 'a.txt'), 'a');
+    const ops: MoveOps = { ...nodeMoveOps, link: failWith('EXDEV'), copyFile: failWith('EEXIST') };
+    const result = await moveFile(root, { from: 'a.txt', to: 'b.txt' }, ops);
+    expect(result).toMatchObject({ status: 'failed', error: 'destination already exists' });
   });
 });

@@ -26,8 +26,8 @@ export function RestView({ folder, onFolderChange, onOrganize, error }: Props) {
       </div>
       <h1>Pick a folder to tidy.</h1>
       <p>
-        Cubby flattens, de-duplicates and groups the files inside. You confirm before anything
-        moves.
+        Cubby groups the files inside, including those in subfolders. Nothing moves until you
+        confirm the plan.
       </p>
       <div className="folder-input">
         <input

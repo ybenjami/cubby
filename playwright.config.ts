@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { defineConfig } from '@playwright/test';
 
 // Single-slot plan + run store means tests must run serially against one
@@ -33,6 +34,9 @@ export default defineConfig({
       // Keep the real key out of the webServer process even if it happens
       // to be in the parent shell.
       OPENAI_API_KEY: '',
+      // Specs seed throwaway folders under the OS temp directory, which is
+      // outside the default allowlist (the home directory).
+      CUBBY_ALLOWED_ROOTS: tmpdir(),
     },
     stdout: 'ignore',
     stderr: 'pipe',

@@ -13,7 +13,7 @@ function tagFor(reason: string): string {
 }
 
 export function SensitiveCard({ file, categoryOptions, decision, onDecide }: Props) {
-  const name = `s-${file.name}`;
+  const name = `s-${file.id}`;
   const isLeave = decision.action === 'leave';
   const isMoveTo = (cat: string) => decision.action === 'move' && decision.category === cat;
 
@@ -23,8 +23,9 @@ export function SensitiveCard({ file, categoryOptions, decision, onDecide }: Pro
         <div className="name">{file.name}</div>
         <div className="tag">{tagFor(file.reason)}</div>
       </div>
+      {file.path !== file.name && <div className="path">{file.path}</div>}
       <div className="reason">{file.reason}</div>
-      <div className="pick" role="radiogroup" aria-label={`What to do with ${file.name}`}>
+      <div className="pick" role="radiogroup" aria-label={`What to do with ${file.path}`}>
         <label className={isLeave ? 'on' : ''}>
           <input
             type="radio"

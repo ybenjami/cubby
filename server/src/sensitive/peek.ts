@@ -1,4 +1,4 @@
-import { lstat, open } from 'node:fs/promises';
+import { constants, lstat, open } from 'node:fs/promises';
 import { scope, type ScopeRoot } from '../fs/scope.js';
 import { isSensitiveName } from './names.js';
 
@@ -39,7 +39,9 @@ export async function peekFile(root: ScopeRoot, path: string): Promise<PeekResul
   const stat = await lstat(absolute);
   if (!stat.isFile()) return { unreadable: true, reason: 'not-regular' };
 
-  const handle = await open(absolute, 'r');
+  // O_NOFOLLOW closes the gap between the scope check and the open: a leaf
+  // swapped for a symlink in between is refused rather than followed.
+  const handle = await open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   let bytes: Buffer;
   try {
     const buffer = Buffer.alloc(PEEK_BYTES);

@@ -1,26 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { createApp } from '../src/main.js';
+import { createApp, LISTEN_HOST } from '../src/main.js';
+import { SESSION_HEADER } from '../src/http/guard.js';
 import { planStore } from '../src/plans/store.js';
 import { runState } from '../src/plans/runState.js';
-import type { StoredPlan } from '../src/plans/store.js';
 import type { ExecuteEvent } from '../src/agent/execute.js';
+import { makeTempDir, snapshotTree, touch } from './support.js';
 
+const TOKEN = 'route-token';
 let server: Server;
 let baseUrl: string;
 let tmp: string;
 
 beforeEach(async () => {
-  const app = createApp();
-  server = app.listen(0);
+  process.env.CUBBY_MODEL = 'fixture';
+  server = createApp({ sessionToken: TOKEN }).listen(0, LISTEN_HOST);
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
-  const address = server.address() as AddressInfo;
-  baseUrl = `http://127.0.0.1:${address.port}`;
-  tmp = await mkdtemp(join(tmpdir(), 'cubby-exec-route-'));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  tmp = await makeTempDir('cubby-exec-route-');
   planStore.clear();
   runState.end();
 });
@@ -30,30 +30,48 @@ afterEach(async () => {
   await rm(tmp, { recursive: true, force: true });
   planStore.clear();
   runState.end();
+  delete process.env.CUBBY_MODEL;
 });
 
-async function seed(files: string[]): Promise<void> {
-  for (const file of files) await writeFile(join(tmp, file), file, 'utf8');
+function post(path: string, body: unknown = {}): Promise<Response> {
+  return fetch(`${baseUrl}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [SESSION_HEADER]: TOKEN },
+    body: JSON.stringify(body),
+  });
 }
 
-async function readEvents(response: Response): Promise<ExecuteEvent[]> {
+async function proposeFolder(): Promise<{ sensitiveFiles: { id: string; path: string }[] }> {
+  const response = await post('/api/propose', { folder: tmp });
+  expect(response.status).toBe(200);
+  return (await response.json()) as { sensitiveFiles: { id: string; path: string }[] };
+}
+
+async function readEvents(
+  response: Response,
+  onEvent?: (event: ExecuteEvent) => Promise<void>,
+): Promise<ExecuteEvent[]> {
   if (!response.body) throw new Error('response has no body');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const events: ExecuteEvent[] = [];
   let buffer = '';
-  // The server closes the stream after `run_finished`, so draining to end
-  // is sufficient here.
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let idx = buffer.indexOf('\n\n');
     while (idx !== -1) {
-      const chunk = buffer.slice(0, idx);
+      const line = buffer
+        .slice(0, idx)
+        .split('\n')
+        .find((l) => l.startsWith('data: '));
       buffer = buffer.slice(idx + 2);
-      const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-      if (line) events.push(JSON.parse(line.slice(6)) as ExecuteEvent);
+      if (line) {
+        const event = JSON.parse(line.slice(6)) as ExecuteEvent;
+        events.push(event);
+        await onEvent?.(event);
+      }
       idx = buffer.indexOf('\n\n');
     }
   }
@@ -62,150 +80,111 @@ async function readEvents(response: Response): Promise<ExecuteEvent[]> {
 
 describe('POST /api/execute — refusals', () => {
   it('returns 409 when no plan has been proposed', async () => {
-    const response = await fetch(`${baseUrl}/api/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
+    const response = await post('/api/execute');
     expect(response.status).toBe(409);
-    const body = (await response.json()) as { reason: string };
-    expect(body.reason).toBe('no-pending-plan');
+    expect(await response.json()).toMatchObject({ reason: 'no-pending-plan' });
   });
 
   it('returns 409 when a run is already in flight', async () => {
-    await seed(['a.txt', 'b.txt']);
-    const stored: StoredPlan = {
-      folder: tmp,
-      categories: [{ name: 'Files', files: ['a.txt', 'b.txt'] }],
-      sensitiveFiles: [],
-    };
-    planStore.set(stored);
-    runState.begin(stored.folder); // pretend a run is active
-
-    const response = await fetch(`${baseUrl}/api/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
+    await touch(tmp, 'a.txt');
+    await proposeFolder();
+    runState.begin(tmp);
+    const response = await post('/api/execute');
     expect(response.status).toBe(409);
-    const body = (await response.json()) as { reason: string };
-    expect(body.reason).toBe('run-in-flight');
-    runState.end();
+    expect(await response.json()).toMatchObject({ reason: 'run-in-flight' });
+  });
+
+  it('returns 400 and mutates nothing for a malicious category rename', async () => {
+    await touch(tmp, 'sub/a.txt');
+    await proposeFolder();
+    const before = await snapshotTree(tmp);
+    const response = await post('/api/execute', { renames: { Files: '../../escape' } });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ reason: 'invalid-category-name' });
+    expect(await snapshotTree(tmp)).toEqual(before);
+  });
+
+  it('returns 409 stale-plan when a file changed between proposal and approval', async () => {
+    await touch(tmp, 'a.txt');
+    await proposeFolder();
+    await writeFile(join(tmp, 'a.txt'), 'changed contents');
+    const response = await post('/api/execute');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ reason: 'stale-plan', name: 'a.txt' });
   });
 });
 
 describe('POST /api/cancel — no active run', () => {
   it('returns 404 when there is nothing to cancel', async () => {
-    const response = await fetch(`${baseUrl}/api/cancel`, { method: 'POST' });
+    const response = await post('/api/cancel');
     expect(response.status).toBe(404);
-    const body = (await response.json()) as { reason: string };
-    expect(body.reason).toBe('no-active-run');
+    expect(await response.json()).toMatchObject({ reason: 'no-active-run' });
   });
 });
 
-describe('POST /api/execute — happy path via SSE', () => {
-  it('streams tool events in order and ends with run_finished { ok: true }', async () => {
-    await seed(['a.txt', 'b.txt']);
-    const stored: StoredPlan = {
-      folder: tmp,
-      categories: [{ name: 'Files', files: ['a.txt', 'b.txt'] }],
-      sensitiveFiles: [],
-    };
-    planStore.set(stored);
+describe('POST /api/execute — via SSE', () => {
+  it('organizes a nested folder end to end and consumes the plan', async () => {
+    await touch(tmp, 'a.txt');
+    await touch(tmp, 'deep/er/b.txt');
+    await touch(tmp, 'other/a.txt', 'duplicate name');
+    await proposeFolder();
 
-    const response = await fetch(`${baseUrl}/api/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: '{}',
-    });
+    const response = await post('/api/execute');
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toMatch(/text\/event-stream/);
-
     const events = await readEvents(response);
-    expect(events[0]?.type).toBe('tool_started');
-    expect(events[events.length - 1]?.type).toBe('run_finished');
-    const final = events[events.length - 1];
-    if (final?.type === 'run_finished') {
-      expect(final.data.ok).toBe(true);
-      expect(final.data.moved).toBe(2);
-      expect(final.data.folders).toBe(1);
-    }
 
-    // Files are in place.
-    expect(await readdir(join(tmp, 'Files'))).toEqual(expect.arrayContaining(['a.txt', 'b.txt']));
-    // Memory file is written.
+    const final = events.at(-1);
+    expect(final).toMatchObject({
+      type: 'run_finished',
+      data: { ok: true, status: 'completed', moved: 3, folders: 1, foldersRemoved: 3 },
+    });
+    expect((await readdir(join(tmp, 'Files'))).sort()).toEqual(['a (2).txt', 'a.txt', 'b.txt']);
+    expect((await readdir(tmp)).sort()).toEqual(['.cubby', 'Files']);
     const memory = JSON.parse(await readFile(join(tmp, '.cubby', 'categories.json'), 'utf8'));
     expect(memory[0].name).toBe('Files');
-    // Plan store cleared.
     expect(planStore.get()).toBeNull();
-    // Run state cleared.
     expect(runState.isActive()).toBe(false);
-  }, 15_000);
 
-  it('responds to POST /api/cancel mid-run and ends with reason=cancelled', async () => {
-    const files = Array.from({ length: 20 }, (_, i) => `f${i.toString().padStart(2, '0')}.txt`);
-    await seed(files);
-    planStore.set({
-      folder: tmp,
-      categories: [{ name: 'Many', files }],
-      sensitiveFiles: [],
-    });
+    const again = await post('/api/execute');
+    expect(again.status).toBe(409);
+  });
 
-    const response = await fetch(`${baseUrl}/api/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    expect(response.status).toBe(200);
-    if (!response.body) throw new Error('no body');
+  it('leaves nested sensitive files in place by default', async () => {
+    await touch(tmp, 'note.txt');
+    await touch(tmp, 'keys/id_rsa', 'PRIVATE');
+    const plan = await proposeFolder();
+    expect(plan.sensitiveFiles.map((f) => f.path)).toEqual(['keys/id_rsa']);
 
-    // Read events as they arrive; send cancel as soon as we see the first
-    // tool_finished, so the loop is definitely in flight.
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const events: ExecuteEvent[] = [];
-    let buffer = '';
-    let cancelResponse: Response | null = null;
+    await readEvents(await post('/api/execute'));
 
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx = buffer.indexOf('\n\n');
-      while (idx !== -1) {
-        const chunk = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-        if (!line) {
-          idx = buffer.indexOf('\n\n');
-          continue;
-        }
-        const event = JSON.parse(line.slice(6)) as ExecuteEvent;
-        events.push(event);
-        if (
-          cancelResponse === null &&
-          event.type === 'tool_finished' &&
-          event.data.callId.startsWith('move')
-        ) {
-          cancelResponse = await fetch(`${baseUrl}/api/cancel`, { method: 'POST' });
-        }
-        idx = buffer.indexOf('\n\n');
+    expect(await readFile(join(tmp, 'keys', 'id_rsa'), 'utf8')).toBe('PRIVATE');
+  });
+
+  it('responds to POST /api/cancel mid-run and ends with status cancelled', async () => {
+    for (let i = 0; i < 20; i++) await touch(tmp, `f${String(i).padStart(2, '0')}.txt`);
+    await proposeFolder();
+
+    let cancelStatus = 0;
+    const events = await readEvents(await post('/api/execute'), async (event) => {
+      if (
+        cancelStatus === 0 &&
+        event.type === 'tool_finished' &&
+        event.data.callId.startsWith('move')
+      ) {
+        cancelStatus = (await post('/api/cancel')).status;
       }
-    }
+    });
 
-    expect(cancelResponse).not.toBeNull();
-    expect(cancelResponse?.status).toBe(200);
-
-    const final = events[events.length - 1];
+    expect(cancelStatus).toBe(200);
+    const final = events.at(-1);
     expect(final?.type).toBe('run_finished');
-    if (final?.type === 'run_finished') {
-      expect(final.data.ok).toBe(false);
-      expect(final.data.reason).toBe('cancelled');
-      expect(final.data.moved).toBeGreaterThanOrEqual(1);
-      expect(final.data.moved).toBeLessThan(files.length);
-    }
-
-    const { access } = await import('node:fs/promises');
+    if (final?.type !== 'run_finished') return;
+    expect(final.data).toMatchObject({ ok: false, status: 'cancelled', reason: 'cancelled' });
+    expect(final.data.moved).toBeGreaterThanOrEqual(1);
+    expect(final.data.moved).toBeLessThan(20);
+    expect((await readdir(join(tmp, 'Files'))).length).toBe(final.data.moved);
     await expect(access(join(tmp, '.cubby', 'categories.json'))).rejects.toThrow();
+    expect(final.data.journal).toMatch(/^\.cubby\/journal\//);
   }, 15_000);
 });

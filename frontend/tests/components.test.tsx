@@ -13,7 +13,8 @@ import { RestView } from '../src/components/RestView';
 import { SensitiveCard } from '../src/components/SensitiveCard';
 import { IconSprite, categoryGlyphId } from '../src/icons/Sprite';
 import type { UiState } from '../src/state';
-import type { ExecuteEvent, ProposedCategory, SensitiveAction, SensitiveFile } from '../src/types';
+import type { ExecuteEvent, ProposedCategory, SensitiveAction } from '../src/types';
+import { envFile, inventory, notesFile, runFinished, toolFinished } from './fixtures';
 
 describe('Header', () => {
   it('shows the wordmark and tagline', () => {
@@ -74,17 +75,20 @@ describe('BottomBar', () => {
 });
 
 describe('HeroCard', () => {
-  it('shows the folder chip and preflight counts', () => {
+  it('shows the folder chip and what was found, without claiming anything moved', () => {
     render(
       <HeroCard
         folder="/Users/you/Downloads"
-        log={{ fileCount: 143, flattened: 123, emptyRemoved: 7, collisionsResolved: 4 }}
+        inventory={inventory({ fileCount: 143, nestedFiles: 123, folders: 7, duplicateNames: 4 })}
       />,
     );
     expect(screen.getByText('/Users/you/Downloads')).toBeInTheDocument();
     expect(screen.getByText(/· 143 files/)).toBeInTheDocument();
+    expect(screen.getByText('123')).toBeInTheDocument();
     expect(screen.getByText('7')).toBeInTheDocument();
     expect(screen.getByText('4')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing has moved yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/flattened|removed|resolved/)).toBeNull();
   });
 });
 
@@ -122,7 +126,7 @@ describe('CategoryCard', () => {
 });
 
 describe('SensitiveCard', () => {
-  const file: SensitiveFile = { name: 'notes.txt', reason: 'contains BEGIN PRIVATE KEY' };
+  const file = notesFile;
 
   it('renders the file and tags content matches', () => {
     render(
@@ -134,13 +138,14 @@ describe('SensitiveCard', () => {
       />,
     );
     expect(screen.getByText('notes.txt')).toBeInTheDocument();
+    expect(screen.getByText('docs/notes.txt')).toBeInTheDocument();
     expect(screen.getByText('content match')).toBeInTheDocument();
   });
 
   it('tags a name-match reason as "name match"', () => {
     const { container } = render(
       <SensitiveCard
-        file={{ name: '.env', reason: 'name match' }}
+        file={envFile}
         categoryOptions={['CONFIDENTIAL']}
         decision={{ action: 'leave' }}
         onDecide={() => {}}
@@ -215,7 +220,7 @@ describe('ExecutingView', () => {
     kind: 'executing',
     folder: '/a',
     plan: {
-      preflightLog: { fileCount: 10, flattened: 10, emptyRemoved: 0, collisionsResolved: 0 },
+      inventory: inventory({ fileCount: 10 }),
       categories: [
         { name: 'Receipts', fileCount: 3, sampleFiles: [] },
         { name: 'Screenshots', fileCount: 4, sampleFiles: [] },
@@ -228,15 +233,19 @@ describe('ExecutingView', () => {
     cancelling: false,
   };
 
-  it('counts move_file successes against the total', () => {
+  it('counts only fully completed moves against the total', () => {
     const events: ExecuteEvent[] = [
       {
         type: 'tool_finished',
-        data: { callId: 'move-1', ok: true, durationMs: 1 },
+        data: toolFinished('move-1'),
       },
       {
         type: 'tool_finished',
-        data: { callId: 'create-1', ok: true, durationMs: 1 },
+        data: toolFinished('move-2', { ok: false, status: 'partial', error: 'both exist' }),
+      },
+      {
+        type: 'tool_finished',
+        data: toolFinished('create-1'),
       },
     ];
     render(<ExecutingView state={{ ...baseState, events }} onCancel={() => {}} />);
@@ -262,51 +271,96 @@ describe('DoneView', () => {
   const baseState: UiState & { kind: 'done' } = {
     kind: 'done',
     folder: '/a',
-    summary: { ok: true, moved: 7, folders: 2, sensitiveHandled: 1, durationMs: 1420 },
+    summary: runFinished({ moved: 7, folders: 2, sensitiveHandled: 1, durationMs: 1420 }),
     events: [],
   };
+
+  function done(summary: Parameters<typeof runFinished>[0]): UiState & { kind: 'done' } {
+    return { ...baseState, summary: runFinished(summary) };
+  }
 
   it('shows the success headline and the sensitive count', () => {
     render(<DoneView state={baseState} onStartOver={() => {}} />);
     expect(
       screen.getByRole('heading', { name: /Moved 7 files into 2 folders in 1\.4 s/ }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/1 sensitive files handled/)).toBeInTheDocument();
+    expect(screen.getByText(/1 sensitive files moved per your call/)).toBeInTheDocument();
   });
 
-  it('shows the cancelled headline when the run was cancelled', () => {
-    const state: UiState & { kind: 'done' } = {
-      ...baseState,
-      summary: {
-        ok: false,
-        reason: 'cancelled',
-        moved: 3,
-        folders: 1,
-        sensitiveHandled: 0,
-        durationMs: 800,
-      },
-    };
+  it('mentions files already in place and removed folders', () => {
+    render(
+      <DoneView
+        state={done({ moved: 1, alreadyInPlace: 3, foldersRemoved: 2 })}
+        onStartOver={() => {}}
+      />,
+    );
+    expect(
+      screen.getByText(/3 already in place\. 2 emptied subfolders removed\./),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the cancelled headline and where the record is kept', () => {
+    const state = done({
+      ok: false,
+      status: 'cancelled',
+      reason: 'cancelled',
+      moved: 3,
+      folders: 1,
+      memorySaved: false,
+      journal: '.cubby/journal/r.jsonl',
+    });
     render(<DoneView state={state} onStartOver={() => {}} />);
     expect(screen.getByRole('heading', { name: /Cancelled\. 3 files moved/ })).toBeInTheDocument();
-    expect(screen.getByText('No sensitive files needed a call.')).toBeInTheDocument();
+    expect(screen.getByText(/No sensitive files were moved/)).toBeInTheDocument();
+    expect(screen.getByText('.cubby/journal/r.jsonl')).toBeInTheDocument();
   });
 
-  it('shows the tool-error headline when the run stopped', () => {
-    const state: UiState & { kind: 'done' } = {
-      ...baseState,
-      summary: {
-        ok: false,
-        reason: 'tool-error',
-        moved: 2,
-        folders: 1,
-        sensitiveHandled: 0,
-        durationMs: 500,
-      },
-    };
+  it('shows the failure headline and the error', () => {
+    const state = done({
+      ok: false,
+      status: 'failed',
+      reason: 'tool-error',
+      moved: 2,
+      memorySaved: false,
+      failure: { from: 'a', to: 'b', error: 'disk on fire' },
+    });
     render(<DoneView state={state} onStartOver={() => {}} />);
     expect(
       screen.getByRole('heading', { name: /Something stopped the run after 2 files/ }),
     ).toBeInTheDocument();
+    expect(screen.getByText(/disk on fire/)).toBeInTheDocument();
+  });
+
+  it('never presents a partial move as a success and lists the paths to check', () => {
+    const state = done({
+      ok: false,
+      status: 'partial',
+      reason: 'partial-move',
+      moved: 4,
+      memorySaved: false,
+      journal: '.cubby/journal/r.jsonl',
+      recovery: [{ from: 'b.txt', to: 'Files/b.txt', message: 'Both paths exist.' }],
+    });
+    render(<DoneView state={state} onStartOver={() => {}} />);
+    expect(screen.getByRole('heading', { name: /only partly moved/ })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^Moved/ })).toBeNull();
+    expect(screen.getByText('Stopped')).toBeInTheDocument();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('b.txt');
+    expect(alert).toHaveTextContent('and Files/b.txt');
+    expect(alert).toHaveTextContent('Both paths exist.');
+    expect(alert).toHaveTextContent('.cubby/journal/r.jsonl');
+  });
+
+  it('warns when categories could not be saved for next time', () => {
+    const state = done({
+      moved: 2,
+      memorySaved: false,
+      warning: 'Categories were not saved: EROFS',
+    });
+    render(<DoneView state={state} onStartOver={() => {}} />);
+    expect(screen.getByRole('heading', { name: /^Moved 2 files/ })).toBeInTheDocument();
+    expect(screen.getByText(/Categories were not saved: EROFS/)).toBeInTheDocument();
   });
 
   it('toggles the activity log and calls onStartOver', () => {
@@ -329,10 +383,7 @@ describe('LiveLog', () => {
         type: 'tool_started',
         data: { callId: 'move-1', tool: 'move_file', arguments: { from: 'a.txt', to: 'X/a.txt' } },
       },
-      {
-        type: 'tool_finished',
-        data: { callId: 'move-1', ok: true, durationMs: 12 },
-      },
+      { type: 'tool_finished', data: toolFinished('move-1', { durationMs: 12 }) },
     ];
     render(<LiveLog events={events} />);
     expect(screen.getByText('move_file')).toBeInTheDocument();
@@ -352,7 +403,7 @@ describe('LiveLog', () => {
     expect(screen.getByText('…')).toBeInTheDocument();
   });
 
-  it('marks failed finishes with the error class', () => {
+  it('marks failed finishes with the error class and shows why', () => {
     const events: ExecuteEvent[] = [
       {
         type: 'tool_started',
@@ -360,10 +411,43 @@ describe('LiveLog', () => {
       },
       {
         type: 'tool_finished',
-        data: { callId: 'move-2', ok: false, durationMs: 3, error: 'nope' },
+        data: toolFinished('move-2', { ok: false, status: 'failed', error: 'nope' }),
       },
     ];
     const { container } = render(<LiveLog events={events} />);
     expect(container.querySelector('.row.err')).not.toBeNull();
+    expect(screen.getByText('nope')).toBeInTheDocument();
+  });
+
+  it('marks a partial move distinctly from success', () => {
+    const events: ExecuteEvent[] = [
+      {
+        type: 'tool_started',
+        data: { callId: 'move-3', tool: 'move_file', arguments: { from: 'x', to: 'y' } },
+      },
+      {
+        type: 'tool_finished',
+        data: toolFinished('move-3', { ok: false, status: 'partial', error: 'Both paths exist.' }),
+      },
+    ];
+    const { container } = render(<LiveLog events={events} />);
+    expect(container.querySelector('.row.partial[data-status="partial"]')).not.toBeNull();
+    expect(screen.getByText('Both paths exist.')).toBeInTheDocument();
+  });
+
+  it('shows a kept (non-empty) folder as skipped, not failed', () => {
+    const events: ExecuteEvent[] = [
+      {
+        type: 'tool_started',
+        data: { callId: 'remove-4', tool: 'remove_empty_subdirectory', arguments: { path: 'old' } },
+      },
+      {
+        type: 'tool_finished',
+        data: toolFinished('remove-4', { ok: false, status: 'skipped', error: 'ENOTEMPTY' }),
+      },
+    ];
+    const { container } = render(<LiveLog events={events} />);
+    expect(container.querySelector('.row.skip')).not.toBeNull();
+    expect(container.querySelector('.row.err')).toBeNull();
   });
 });

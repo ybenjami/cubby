@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -32,6 +33,30 @@ export async function confirmPlan(page: Page): Promise<void> {
 
 export async function waitForDone(page: Page): Promise<void> {
   await page
-    .getByRole('heading', { name: /^(Moved|Cancelled|Something stopped)/ })
+    .getByRole('heading', { name: /^(Moved|Cancelled|Something stopped|Stopped)/ })
     .waitFor({ timeout: 20_000 });
+}
+
+// Every entry under `root` with its type, inode, mtime and content hash.
+// Equal snapshots mean nothing was created, removed, moved or written.
+export async function snapshotTree(root: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for (const name of (await readdir(dir)).sort()) {
+      const absolute = join(dir, name);
+      const path = prefix === '' ? name : `${prefix}/${name}`;
+      const stat = await lstat(absolute);
+      if (stat.isDirectory()) {
+        out[path] = `dir:${stat.ino}:${stat.mtimeMs}`;
+        await walk(absolute, path);
+      } else {
+        const hash = createHash('sha256')
+          .update(await readFile(absolute))
+          .digest('hex');
+        out[path] = `file:${stat.ino}:${stat.mtimeMs}:${hash}`;
+      }
+    }
+  };
+  await walk(root, '');
+  return out;
 }

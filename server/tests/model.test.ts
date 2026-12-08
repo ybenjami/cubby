@@ -32,7 +32,7 @@ describe('getProductionModel', () => {
           content: [
             {
               type: 'text',
-              text: 'Files to organize (2 total):\n- a.txt\n- b.pdf — peek: "..."\n',
+              text: 'Files to organize (2 total):\n- f1 "a.txt"\n- f2 "sub/b.pdf" peek: "..."\n',
             },
           ],
         },
@@ -43,7 +43,7 @@ describe('getProductionModel', () => {
       categories: { name: string; files: string[] }[];
     };
     expect(parsed.categories[0]?.name).toBe('Files');
-    expect(parsed.categories[0]?.files).toEqual(['a.txt', 'b.pdf']);
+    expect(parsed.categories[0]?.files).toEqual(['f1', 'f2']);
   });
 
   it('throws when neither CUBBY_MODEL=fixture nor OPENAI_API_KEY is set', () => {

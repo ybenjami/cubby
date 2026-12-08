@@ -2,35 +2,32 @@ import { openai } from '@ai-sdk/openai';
 import { MockLanguageModelV1 } from 'ai/test';
 import type { LanguageModelV1 } from 'ai';
 
-// Extracts filenames from a propose prompt like the one built by
+// Extracts file ids from a propose prompt like the one built by
 // server/src/agent/propose.ts:
 //
 //   Files to organize (N total):
-//   - a.txt
-//   - b.pdf — peek: "..."
+//   - f1 "a.txt"
+//   - f2 "sub/b.pdf" peek: "..."
 //   ...
 //
-function extractFilenamesFromPrompt(prompt: string): string[] {
+function extractFileIdsFromPrompt(prompt: string): string[] {
   const lines = prompt.split('\n');
-  const files: string[] = [];
+  const ids: string[] = [];
   let inFiles = false;
   for (const line of lines) {
     if (line.startsWith('Files to organize')) {
       inFiles = true;
       continue;
     }
-    if (line.startsWith('Sensitive files')) break;
     if (!inFiles) continue;
-    if (!line.startsWith('- ')) continue;
-    const rest = line.slice(2);
-    const peekIdx = rest.indexOf(' — peek:');
-    files.push((peekIdx < 0 ? rest : rest.slice(0, peekIdx)).trim());
+    const match = /^- (f\d+) /.exec(line);
+    if (match) ids.push(match[1]!);
   }
-  return files;
+  return ids;
 }
 
 // Deterministic, offline stand-in for the real provider. Groups every
-// visible file into a single category called "Files". Good enough for
+// visible file id into a single category called "Files". Good enough for
 // every Phase 7 scenario (happy path, repeat run, rename, sensitive,
 // cancel). CUBBY_MODEL=fixture also skips the OPENAI_API_KEY check so the
 // whole app can run with no network.
@@ -45,14 +42,9 @@ function makeFixtureModel(): LanguageModelV1 {
           if (part.type === 'text' && typeof part.text === 'string') text += part.text;
         }
       }
-      const files = extractFilenamesFromPrompt(text);
+      const ids = extractFileIdsFromPrompt(text);
       const plan = {
-        categories: [
-          {
-            name: 'Files',
-            files: files.length > 0 ? files : ['placeholder.txt'],
-          },
-        ],
+        categories: [{ name: 'Files', files: ids.length > 0 ? ids : ['f0'] }],
       };
       return {
         text: JSON.stringify(plan),

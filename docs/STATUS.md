@@ -18,6 +18,8 @@ product and was flagged stale in `intent.md`. It has been replaced.
 - **Phase 6, UI (React, 1:1 with `docs/mockups/final.html`):** done.
 - **Phase 7, end-to-end tests (Playwright):** done.
 - **Phase 8, docs, README, final review:** done.
+- **Phase 9, security and execution-reliability remediation:** done,
+  awaiting review (uncommitted).
 
 ## What's in the repo now
 
@@ -66,6 +68,9 @@ true })`, refuses anything larger than 4 KiB and anything not a
     successful link.
 
 ### Phase 2 — flatten and delete-empty
+
+_Superseded by Phase 9: flatten and delete-empty mutated the folder before
+approval and were removed. Kept here as history._
 
 - `server/src/fs/flatten.ts`:
   - `planFlatten(root)` walks the tree with each directory's entries
@@ -376,7 +381,46 @@ files (501). Pick a smaller folder."`, …).
   `test-results/`, `playwright-report/`.
 - This `STATUS.md` is the final record.
 
+### Phase 9 — security and execution-reliability remediation
+
+Three findings from an architectural review, fixed in place:
+
+- **Proposal was not read-only (critical).** `propose` flattened the
+  folder and deleted empty directories before asking the model, so a
+  model failure or a rejected plan left the folder changed and nested
+  sensitive files were moved before classification. Now
+  `fs/inventory.ts` builds a virtual inventory (original paths, stable
+  ids, fingerprints); the model assigns ids; `agent/executionPlan.ts`
+  validates the whole plan against the live folder before anything
+  moves; files move once, straight to their destination; emptied
+  folders are removed only after a completed run. `fs/flatten.ts`,
+  `fs/empty.ts` and `scripts/flatten-demo.ts` are deleted.
+- **Incomplete security boundary (critical).** The API binds to
+  `127.0.0.1`; `http/guard.ts` enforces loopback `Host`, trusted
+  `Origin`, no cross-site fetch, and a per-process session token on
+  every filesystem route. Preflight is an approved-root allowlist
+  (`CUBBY_ALLOWED_ROOTS`, default home) plus protected folders.
+  `scope()` reserves `.cubby` / `.git`. Category names are validated
+  (`fs/categoryName.ts`). Memory goes through no-follow, exclusive,
+  atomic helpers (`fs/metadata.ts`).
+- **Partial moves reported as success (high).** `moveFile` returns a
+  `moved` / `partial` / `failed` union; the executor handles it
+  exhaustively, halts on partial, never counts it, writes an fsynced
+  journal (`agent/journal.ts`), and keeps completed moves when the
+  memory write fails. Propose refuses a folder with an ambiguous run.
+
 ## Tests
+
+**Current (Phase 9):** `npm run check` green — server 280 passed + 1
+skipped (live smoke) across 16 files, frontend 82 across 6 files,
+Playwright 17 across 11 specs. Coverage: server 97 % lines / 90.7 %
+branches, frontend 97.8 % lines / 86.6 % branches. The per-file notes
+below describe the Phase 1–8 suites; Phase 9 added
+`inventory`, `categoryName`, `executionPlan`, `journal` and
+`http-guard` tests, rewrote `execute`, `propose`, `memory`,
+`preflight` and the route tests, and added e2e specs 08–11.
+
+**Phase 8 snapshot:**
 
 `npm test` runs `tsc --noEmit` across both workspaces, then Vitest in
 each.

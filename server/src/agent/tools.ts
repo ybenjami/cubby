@@ -1,10 +1,11 @@
-// Vercel AI SDK tool wrappers around the Phase 1 FS callbacks. Named with
+// Vercel AI SDK tool wrappers around the scoped FS callbacks. Named with
 // the snake_case identifiers from SPEC §Agent tool contract. The execute
 // callbacks enforce scope and refuse sensitive-named files at this layer,
 // not at the caller — so a careless agent cannot read a credential file.
 //
-// These wrappers are inert in Phase 4 (propose uses generateObject with
-// pre-computed context) and active in Phase 5 (execute loop).
+// No model is given these tools today: propose uses generateObject over a
+// pre-computed inventory and execution is deterministic server code. They
+// are the only filesystem surface a future model-driven step may receive.
 
 import { tool, type Tool } from 'ai';
 import { z } from 'zod';
@@ -90,14 +91,14 @@ export function buildAgentTools(
 
     move_file: tool({
       description:
-        'Move one regular file to a new relative path. Never overwrites: fails if the destination already exists.',
+        'Move one regular file to a new relative path. Never overwrites. Returns status "moved", "failed", or "partial" (both paths exist; do not retry).',
       parameters: z.object({
         from: z.string(),
         to: z.string(),
       }),
       execute: async ({ from, to }) => {
         announce('move_file', { from, to });
-        return await moveFile(root, from, to);
+        return await moveFile(root, { from, to });
       },
     }),
   };

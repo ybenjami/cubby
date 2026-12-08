@@ -93,3 +93,36 @@ describe('prepareRoot', () => {
     }
   });
 });
+
+describe('scope — reserved and protected segments', () => {
+  let tmp: string;
+  let root: Awaited<ReturnType<typeof prepareRoot>>;
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'cubby-scope-reserved-'));
+    root = await prepareRoot(tmp);
+  });
+
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  for (const path of ['.cubby', '.cubby/categories.json', 'a/.git/config', '.CUBBY/x', '.Git']) {
+    it(`rejects ${path} by default`, async () => {
+      await expect(scope(root, path, { missingLeaf: true })).rejects.toBeInstanceOf(ScopeError);
+    });
+  }
+
+  it('admits .cubby only when the caller opts in', async () => {
+    await mkdir(join(tmp, '.cubby'));
+    await expect(
+      scope(root, '.cubby/categories.json', { missingLeaf: true, allowReserved: true }),
+    ).resolves.toBe(join(root.absolute, '.cubby', 'categories.json'));
+  });
+
+  it('rejects a symlinked leaf even when it points inside the root', async () => {
+    await writeFile(join(tmp, 'real.txt'), 'x');
+    await symlink(join(tmp, 'real.txt'), join(tmp, 'alias.txt'));
+    await expect(scope(root, 'alias.txt')).rejects.toBeInstanceOf(ScopeError);
+  });
+});
